@@ -3,13 +3,6 @@
 
 $ErrorActionPreference = 'Stop'
 
-function Test-PortListening {
-    param([int]$Port)
-
-    $connections = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
-    return $connections.Count -gt 0
-}
-
 function Test-LockHeld {
     param([string]$Path)
 
@@ -33,6 +26,31 @@ function Test-LockHeld {
     }
 }
 
+function Write-Header {
+    param([string]$Action)
+
+    Write-Host ''
+    Write-Host "Infra Dropbox - $Action" -ForegroundColor Cyan
+}
+
+function Write-Status {
+    param(
+        [ValidateSet('INFO', 'SUCCESS', 'WARNING', 'ERROR')]
+        [string]$Level,
+        [string]$Message
+    )
+
+    $color = switch ($Level) {
+        'INFO' { 'Cyan' }
+        'SUCCESS' { 'Green' }
+        'WARNING' { 'Yellow' }
+        'ERROR' { 'Red' }
+    }
+
+    Write-Host ('  {0,-10}' -f "[$Level]") -NoNewline -ForegroundColor $color
+    Write-Host $Message
+}
+
 function Write-Label {
     param(
         [string]$Label,
@@ -40,7 +58,7 @@ function Write-Label {
         [string]$Color = 'Gray'
     )
 
-    Write-Host ('  {0,-20}' -f "${Label}:") -NoNewline -ForegroundColor DarkGray
+    Write-Host ('  {0,-22}' -f "${Label}:") -NoNewline -ForegroundColor DarkGray
     Write-Host $Value -ForegroundColor $Color
 }
 
@@ -48,10 +66,14 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $port = 5000
 
 if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) {
-    Write-Host '[!!] LOCALAPPDATA is not set; cannot locate the Infra Dropbox state directory.' -ForegroundColor Red
+    Write-Header 'Status'
+    Write-Status ERROR 'LOCALAPPDATA is not set; cannot locate the Infra Dropbox state directory.'
     Write-Host ''
     exit 1
 }
+
+Write-Header 'Status'
+Write-Label 'Project' $projectRoot
 
 $stateDir = Join-Path $env:LOCALAPPDATA 'InfraDropbox'
 $lockPath = Join-Path $stateDir 'server.lock'
@@ -59,7 +81,8 @@ $tokenPath = Join-Path $stateDir 'shutdown.token'
 $stdoutPath = Join-Path $stateDir 'server.log'
 $stderrPath = Join-Path $stateDir 'server-error.log'
 
-$listening = Test-PortListening -Port $port
+$listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+$listening = $listeners.Count -gt 0
 $lockHeld = Test-LockHeld -Path $lockPath
 $tokenPresent = Test-Path -LiteralPath $tokenPath -PathType Leaf
 
@@ -95,17 +118,22 @@ if ($listening) {
 
 $adminSet = -not [string]::IsNullOrEmpty($env:ADMIN_PASSWORD)
 $webhookSet = -not [string]::IsNullOrEmpty($env:SMS_WEBHOOK_SECRET)
+$tokenColor = if ($tokenPresent) { 'Green' } elseif ($listening) { 'Yellow' } else { 'DarkGray' }
 
-Write-Host ''
-Write-Host 'Infra Dropbox - status' -ForegroundColor Cyan
-Write-Label 'Project' $projectRoot
 Write-Label 'Service' $serviceText $serviceColor
+Write-Label 'Port' $(if ($listening) { "$port (listening)" } else { "$port (not listening)" }) $(if ($listening) { 'Green' } else { 'Yellow' })
+if ($listening) {
+    $listenerProcessIds = @($listeners | Select-Object -ExpandProperty OwningProcess -Unique)
+    if ($listenerProcessIds.Count -gt 0) {
+        Write-Label 'Process IDs' ($listenerProcessIds -join ', ')
+    }
+}
 Write-Label 'Lock' $(if ($lockHeld) { 'held' } else { 'not held' }) $(if ($lockHeld) { 'Green' } else { 'DarkGray' })
-Write-Label 'Token' $(if ($tokenPresent) { 'present' } else { 'absent' }) $(if ($tokenPresent) { 'Green' } else { 'DarkGray' })
+Write-Label 'Token' $(if ($tokenPresent) { 'present' } else { 'absent' }) $tokenColor
 Write-Label 'URLs' $urlText $urlColor
 Write-Label 'State dir' $stateDir
-Write-Label 'stdout' $stdoutPath
-Write-Label 'stderr' $stderrPath
+Write-Label 'stdout log' $stdoutPath
+Write-Label 'stderr log' $stderrPath
 Write-Label 'ADMIN_PASSWORD' $(if ($adminSet) { 'set' } else { 'not set' }) $(if ($adminSet) { 'Green' } else { 'Yellow' })
 Write-Label 'SMS_WEBHOOK_SECRET' $(if ($webhookSet) { 'set' } else { 'not set' }) $(if ($webhookSet) { 'Green' } else { 'Yellow' })
 Write-Host ''
