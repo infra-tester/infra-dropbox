@@ -32,6 +32,31 @@ function Test-LockHeld {
     }
 }
 
+function Write-Header {
+    param([string]$Action)
+
+    Write-Host ''
+    Write-Host "Infra Dropbox - $Action" -ForegroundColor Cyan
+}
+
+function Write-Status {
+    param(
+        [ValidateSet('INFO', 'SUCCESS', 'WARNING', 'ERROR')]
+        [string]$Level,
+        [string]$Message
+    )
+
+    $color = switch ($Level) {
+        'INFO' { 'Cyan' }
+        'SUCCESS' { 'Green' }
+        'WARNING' { 'Yellow' }
+        'ERROR' { 'Red' }
+    }
+
+    Write-Host ('  {0,-10}' -f "[$Level]") -NoNewline -ForegroundColor $color
+    Write-Host $Message
+}
+
 function Write-Label {
     param(
         [string]$Label,
@@ -39,15 +64,18 @@ function Write-Label {
         [string]$Color = 'Gray'
     )
 
-    Write-Host ('  {0,-16}' -f "${Label}:") -NoNewline -ForegroundColor DarkGray
+    Write-Host ('  {0,-22}' -f "${Label}:") -NoNewline -ForegroundColor DarkGray
     Write-Host $Value -ForegroundColor $Color
 }
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $port = 5000
 
+Write-Header 'Start'
+Write-Label 'Project' $projectRoot
+
 if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) {
-    Write-Host '[!!] LOCALAPPDATA is not set; cannot locate the Infra Dropbox state directory.' -ForegroundColor Red
+    Write-Status ERROR 'LOCALAPPDATA is not set; cannot locate the Infra Dropbox state directory.'
     Write-Host ''
     exit 1
 }
@@ -57,21 +85,20 @@ $lockPath = Join-Path $stateDir 'server.lock'
 $stdoutPath = Join-Path $stateDir 'server.log'
 $stderrPath = Join-Path $stateDir 'server-error.log'
 
-Write-Host ''
-Write-Host 'Infra Dropbox - start' -ForegroundColor Cyan
-Write-Label 'Project' $projectRoot
+Write-Label 'Port' $port
+Write-Label 'State dir' $stateDir
 
 $portListening = Test-PortListening -Port $port
 $lockHeld = Test-LockHeld -Path $lockPath
 if ($portListening -or $lockHeld) {
-    Write-Host '[!!] Already running; no second instance started.' -ForegroundColor Red
+    Write-Status ERROR 'Already running; no second instance started.'
     if ($portListening) {
         Write-Label 'Port' "$port is listening"
     }
     if ($lockHeld) {
         Write-Label 'Lock' 'held'
     }
-    Write-Label 'Next' 'idb stop'
+    Write-Label 'Next step' 'idb stop'
     Write-Host ''
     exit 1
 }
@@ -88,7 +115,8 @@ foreach ($name in @('ADMIN_PASSWORD', 'SMS_WEBHOOK_SECRET')) {
 try {
     New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
 } catch {
-    Write-Host "[!!] Could not create the state directory ${stateDir}: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Status ERROR "Could not create the state directory: $($_.Exception.Message)"
+    Write-Label 'State dir' $stateDir
     Write-Host ''
     exit 1
 }
@@ -98,14 +126,19 @@ if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
     $python = 'python'
 }
 
-Write-Host "[..] Launching $python run.py" -ForegroundColor DarkGray
+Write-Status INFO 'Launching the service.'
+Write-Label 'Command' "$python run.py"
+Write-Label 'Working dir' $projectRoot
+Write-Label 'stdout log' $stdoutPath
+Write-Label 'stderr log' $stderrPath
 try {
     $process = Start-Process -FilePath $python -ArgumentList 'run.py' `
         -WorkingDirectory $projectRoot `
         -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath `
         -WindowStyle Hidden -PassThru -ErrorAction Stop
 } catch {
-    Write-Host "[!!] Failed to launch ${python}: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Status ERROR "Failed to launch the service: $($_.Exception.Message)"
+    Write-Label 'Executable' $python
     Write-Host ''
     exit 1
 }
@@ -125,20 +158,21 @@ while ((Get-Date) -lt $deadline) {
 }
 
 if ($listening) {
-    Write-Host "[OK] Started (PID $($process.Id)). Port $port is listening." -ForegroundColor Green
-    Write-Label 'stdout' $stdoutPath
-    Write-Label 'stderr' $stderrPath
-    Write-Label 'Next' 'idb status'
+    Write-Status SUCCESS 'Service started and is accepting connections.'
+    Write-Label 'Process ID' $process.Id
+    Write-Label 'Port' "$port (listening)"
+    Write-Label 'Next step' 'idb status'
     Write-Host ''
     exit 0
 }
 
 $process.Refresh()
 if ($process.HasExited) {
-    Write-Host "[!!] Launcher exited with code $($process.ExitCode) before port $port was listening." -ForegroundColor Red
+    Write-Status ERROR "Launcher exited with code $($process.ExitCode) before the service became ready."
 } else {
-    Write-Host "[!!] PID $($process.Id) is running, but port $port was not listening after 15 seconds." -ForegroundColor Red
+    Write-Status ERROR "Service did not become ready within 15 seconds; port $port is not listening."
+    Write-Label 'Process ID' $process.Id
 }
-Write-Label 'stderr' $stderrPath 'Red'
+Write-Label 'stderr log' $stderrPath 'Red'
 Write-Host ''
 exit 1
