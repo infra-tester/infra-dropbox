@@ -177,7 +177,7 @@ class TemplateTests(unittest.TestCase):
     def test_single_page_contains_every_section(self):
         page = self.client.get("/")
 
-        for section in ("home", "upload", "lan", "messages", "files", "admin"):
+        for section in ("home", "upload", "messages", "files", "admin"):
             with self.subTest(section=section):
                 self.assertIn(f'id="{section}"'.encode(), page.data)
 
@@ -193,13 +193,10 @@ class TemplateTests(unittest.TestCase):
         self.assertNotIn(b'class="section-tab"', page.data)
         self.assertNotIn(b"js/nav.js", page.data)
 
-    def test_dashboard_has_the_connection_panel_and_send_status(self):
+    def test_dashboard_has_message_send_status(self):
         page = self.client.get("/")
 
-        self.assertIn(b'id="lan-urls"', page.data)
-        self.assertIn(b'id="lan-urls-fallback"', page.data)
         self.assertIn(b'id="message-send-status"', page.data)
-        self.assertIn(b'id="lan-urls-status"', page.data)
 
 
 if __name__ == "__main__":

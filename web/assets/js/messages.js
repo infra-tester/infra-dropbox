@@ -1,19 +1,14 @@
-let searchQuery = "";
-let searchTimer = null;
 let lastRenderedMessagesKey = null;
 
 const messageInput = document.getElementById("message-input");
 const characterCount = document.getElementById("character-count");
-const searchInput = document.getElementById("message-search");
 
 function setMessageStatus(text, tone = "") {
   IDB.setStatus(document.getElementById("message-status"), text, tone);
 }
 
 function messagesEndpoint() {
-  return searchQuery
-    ? `/api/messages?q=${encodeURIComponent(searchQuery)}`
-    : "/api/messages";
+  return "/api/messages";
 }
 
 const copyFeedbackTimers = new WeakMap();
@@ -78,13 +73,7 @@ function renderMessages(messages) {
     return;
   }
 
-  const noun = searchQuery
-    ? messages.length === 1
-      ? "match"
-      : "matches"
-    : messages.length === 1
-      ? "message"
-      : "messages";
+  const noun = messages.length === 1 ? "message" : "messages";
   const label = `${messages.length} ${noun}`;
 
   if (count.textContent !== label) {
@@ -92,7 +81,6 @@ function renderMessages(messages) {
   }
 
   const renderKey = JSON.stringify([
-    searchQuery,
     IDB.admin.isUnlocked(),
     messages,
   ]);
@@ -106,7 +94,7 @@ function renderMessages(messages) {
   if (messages.length === 0) {
     showListMessage(
       container,
-      searchQuery ? "No messages match this search." : "No messages yet."
+      "No messages yet."
     );
     lastRenderedMessagesKey = renderKey;
     return;
@@ -116,6 +104,8 @@ function renderMessages(messages) {
     const card = document.createElement("article");
 
     card.className = "message-card";
+
+    card.dataset.copyText = message.content;
 
     const content = document.createElement("div");
 
@@ -132,9 +122,7 @@ function renderMessages(messages) {
       content.appendChild(line);
     });
 
-    card.dataset.copyText = message.content;
-
-    const meta = document.createElement("div");
+    const meta = document.createElement("span");
 
     meta.className = "message-meta";
 
@@ -144,29 +132,24 @@ function renderMessages(messages) {
     time.dateTime = message.created_at;
     time.textContent = IDB.formatTimestamp(message.created_at);
 
-    meta.appendChild(time);
-
     if (message.sender) {
-      const sender = document.createElement("span");
-
-      sender.className = "message-sender";
-      sender.textContent = `Sender: ${message.sender}`;
-      meta.appendChild(sender);
+      meta.append(`${message.sender} · `, time);
+    } else {
+      meta.appendChild(time);
     }
 
-    const actions = document.createElement("div");
-
-    actions.className = "message-actions";
+    card.append(content, meta);
 
     if (IDB.admin.isUnlocked()) {
       const remove = document.createElement("button");
 
       remove.type = "button";
-      remove.className = "copy-btn danger";
-      remove.textContent = "Delete";
+      remove.className = "card-close-btn";
       remove.dataset.deleteId = message.id;
+      remove.setAttribute("aria-label", "Delete message");
+      remove.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
 
-      actions.appendChild(remove);
+      card.appendChild(remove);
     }
 
     const feedback = document.createElement("span");
@@ -174,12 +157,6 @@ function renderMessages(messages) {
     feedback.className = "message-copy-feedback";
     feedback.setAttribute("role", "status");
     feedback.setAttribute("aria-live", "polite");
-
-    card.append(meta, content);
-
-    if (IDB.admin.isUnlocked()) {
-      card.appendChild(actions);
-    }
 
     card.appendChild(feedback);
     container.appendChild(card);
@@ -243,16 +220,6 @@ async function deleteMessage(id) {
     console.error("Delete failed:", error);
     setMessageStatus("Could not reach the server.", "error");
   }
-}
-
-if (searchInput) {
-  searchInput.addEventListener("input", () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      searchQuery = searchInput.value.trim();
-      loadMessages();
-    }, 200);
-  });
 }
 
 if (messageInput && characterCount) {

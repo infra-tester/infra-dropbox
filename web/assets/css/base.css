@@ -227,7 +227,7 @@ a {
 }
 
 .row-system {
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .section.app-card {
@@ -462,7 +462,46 @@ textarea.search-input {
   color: var(--color-error);
 }
 
+/* Card top-right delete cross button - badge overlapping the card border */
+.card-close-btn {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 50%;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.card-close-btn:hover {
+  border-color: var(--color-error);
+  background: var(--color-error);
+  color: #ffffff;
+  transform: scale(1.1);
+  box-shadow: 0 2px 8px rgba(244, 63, 94, 0.4);
+}
+
+.card-close-btn:focus-visible {
+  outline: 2px solid var(--color-error);
+  outline-offset: 2px;
+}
+
 /* Status and empty states */
+.admin-status:empty,
+.file-status:empty {
+  display: none;
+}
+
 .admin-status {
   min-height: 1.2em;
   margin: 10px 0 0;
@@ -587,8 +626,7 @@ textarea.search-input {
 
 /* Responsive */
 @media (max-width: 1024px) {
-  .row-inputs,
-  .row-system {
+  .row-inputs {
     grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
   }
 }

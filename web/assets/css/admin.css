@@ -31,7 +31,8 @@
 /* Signed-in controls */
 .admin-dashboard-grid {
   display: grid;
-  gap: 20px;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 24px;
 }
 
 .admin-dashboard-grid .section,
@@ -123,6 +124,12 @@
 .admin-danger .admin-hint,
 .section > .admin-hint {
   margin-bottom: 12px;
+}
+
+@media (max-width: 768px) {
+  .admin-dashboard-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 480px) {
