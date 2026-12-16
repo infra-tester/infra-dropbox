@@ -2,9 +2,11 @@ import io
 import re
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app import create_app, rate_limit
+from app.db import db_connection
 from tests.support import make_client
 
 
@@ -171,6 +173,51 @@ class AdminDashboardTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/files/clear").status_code, 204)
         self.assertEqual(self.client.get("/api/files").get_json()["files"], [])
         self.assertEqual(list(upload_dir.iterdir()), [])
+
+    def test_stats_include_overview_details(self):
+        self.client.post("/send", data={"message": "hello"})
+        self.upload(b"abcd", "big.txt")
+        self.upload(b"ab", "small.txt")
+        self.login()
+
+        stats = self.client.get("/api/admin/stats").get_json()
+
+        self.assertEqual(stats["messages_today"], 1)
+        self.assertEqual(stats["files_today"], 2)
+        self.assertEqual(stats["largest_files"][0]["filename"], "big.txt")
+        self.assertEqual(stats["largest_files"][0]["size"], 4)
+        self.assertEqual(stats["old_files_days"], 30)
+        self.assertEqual(stats["old_files_count"], 0)
+
+    def test_clear_files_can_target_old_files_only(self):
+        self.upload(b"old", "old.txt")
+        self.upload(b"new", "new.txt")
+        old_timestamp = (
+            datetime.now(timezone.utc) - timedelta(days=40)
+        ).isoformat()
+        with self.application.app_context():
+            with db_connection() as conn:
+                conn.execute(
+                    "UPDATE shared_file SET created_at = ? WHERE filename = ?",
+                    (old_timestamp, "old.txt"),
+                )
+        self.login()
+
+        stats = self.client.get("/api/admin/stats").get_json()
+        self.assertEqual(stats["old_files_count"], 1)
+        self.assertEqual(stats["old_files_bytes"], 3)
+
+        invalid = self.client.post(
+            "/api/files/clear", json={"older_than_days": 0}
+        )
+        self.assertEqual(invalid.status_code, 400)
+
+        response = self.client.post(
+            "/api/files/clear", json={"older_than_days": 30}
+        )
+        self.assertEqual(response.status_code, 204)
+        remaining = self.client.get("/api/files").get_json()["files"]
+        self.assertEqual([item["filename"] for item in remaining], ["new.txt"])
 
     def test_legacy_content_urls_redirect_to_the_single_page(self):
         for path, fragment in (("/messages", "messages"), ("/files", "files")):

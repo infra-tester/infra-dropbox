@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 from flask import Blueprint, jsonify, request, session
 
 from app import rate_limit
@@ -66,13 +68,37 @@ def admin_settings():
     return jsonify(current_settings())
 
 
+OLD_FILES_DAYS = 30
+
+
 @admin_bp.route("/api/admin/stats")
 @require_admin
 def admin_stats():
+    now = datetime.now(timezone.utc)
+    start_of_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    old_cutoff = now - timedelta(days=OLD_FILES_DAYS)
+
     with db_connection() as conn:
         messages = conn.execute("SELECT COUNT(*) FROM message").fetchone()[0]
         files = conn.execute("SELECT COUNT(*) FROM shared_file").fetchone()[0]
         used_bytes = storage_usage(conn)
+        messages_today = conn.execute(
+            "SELECT COUNT(*) FROM message WHERE created_at >= ?",
+            (start_of_today.isoformat(),),
+        ).fetchone()[0]
+        files_today = conn.execute(
+            "SELECT COUNT(*) FROM shared_file WHERE created_at >= ?",
+            (start_of_today.isoformat(),),
+        ).fetchone()[0]
+        largest_files = conn.execute(
+            "SELECT id, filename, size FROM shared_file "
+            "ORDER BY size DESC, id DESC LIMIT 5"
+        ).fetchall()
+        old_files_count, old_files_bytes = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM shared_file "
+            "WHERE created_at < ?",
+            (old_cutoff.isoformat(),),
+        ).fetchone()
 
     return jsonify({
         "messages": messages,
@@ -80,4 +106,13 @@ def admin_stats():
         "used_bytes": used_bytes,
         "max_bytes": current_settings()["max_storage_bytes"],
         "max_file_bytes": current_settings()["max_file_bytes"],
+        "messages_today": messages_today,
+        "files_today": files_today,
+        "largest_files": [
+            {"id": row[0], "filename": row[1], "size": row[2]}
+            for row in largest_files
+        ],
+        "old_files_days": OLD_FILES_DAYS,
+        "old_files_count": old_files_count,
+        "old_files_bytes": old_files_bytes,
     })

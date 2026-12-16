@@ -6,11 +6,17 @@ from pathlib import Path
 
 from waitress import create_server
 
+from app.settings import MAX_FILE_SIZE_LIMIT
+
 
 HOST = "0.0.0.0"
 PORT = 5000
 SHUTDOWN_PATH = "/__idb_shutdown"
 SHUTDOWN_TOKEN_HEADER = "HTTP_X_IDB_SHUTDOWN_TOKEN"
+# Waitress defaults to 1 GB for the request body, which blocks large files
+# before Flask can apply the configured per-file limit. Allow the full
+# per-file ceiling plus room for the multipart form overhead.
+MAX_REQUEST_BODY_SIZE = MAX_FILE_SIZE_LIMIT + 1024 * 1024
 
 
 def _acquire_instance_lock(path):
@@ -99,7 +105,12 @@ def run(application):
 
     wrapped_app = ShutdownMiddleware(application, token, shutdown)
     try:
-        server = create_server(wrapped_app, host=HOST, port=PORT)
+        server = create_server(
+            wrapped_app,
+            host=HOST,
+            port=PORT,
+            max_request_body_size=MAX_REQUEST_BODY_SIZE,
+        )
         token_path.write_text(token, encoding="utf-8")
         server.run()
     finally:

@@ -83,6 +83,7 @@ function renderFiles(data) {
       remove.type = "button";
       remove.className = "card-close-btn";
       remove.dataset.deleteFileId = file.id;
+      remove.dataset.deleteFileName = file.filename;
       remove.setAttribute("aria-label", `Delete ${file.filename}`);
       remove.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
 
@@ -120,6 +121,112 @@ async function loadFiles() {
   }
 }
 
+function formatDuration(ms) {
+  const seconds = ms / 1000;
+
+  if (seconds < 0.1) {
+    return "<0.1 s";
+  }
+
+  if (seconds < 60) {
+    return `${seconds.toFixed(1)} s`;
+  }
+
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes} min ${Math.round(seconds % 60)} s`;
+}
+
+function getUploadProgressElements() {
+  return {
+    card: document.getElementById("upload-progress"),
+    name: document.getElementById("upload-progress-name"),
+    size: document.getElementById("upload-progress-size"),
+    bar: document.getElementById("upload-progress-bar"),
+    percent: document.getElementById("upload-progress-percent"),
+    detail: document.getElementById("upload-progress-detail"),
+  };
+}
+
+function showUploadProgress(file) {
+  const elements = getUploadProgressElements();
+
+  if (!elements.card) {
+    return;
+  }
+
+  elements.card.hidden = false;
+  elements.card.classList.remove("is-done", "is-error");
+  elements.name.textContent = file.name;
+  elements.size.textContent = IDB.formatBytes(file.size);
+  elements.bar.value = 0;
+  elements.percent.textContent = "0%";
+  elements.detail.textContent = "";
+}
+
+function setUploadProgress(percent) {
+  const elements = getUploadProgressElements();
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+
+  if (!elements.card) {
+    return;
+  }
+
+  elements.bar.value = clamped;
+  elements.percent.textContent = `${clamped}%`;
+
+  if (clamped >= 100 && !elements.card.classList.contains("is-done")) {
+    elements.detail.textContent = "Saving on server. Please wait.";
+    setUploadStatus("Saving on server...");
+  }
+}
+
+function hideUploadProgress() {
+  const { card } = getUploadProgressElements();
+
+  if (card) {
+    card.hidden = true;
+  }
+}
+
+function sendUpload(formData, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+
+    xhr.open("POST", "/api/files");
+    xhr.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress((event.loaded / event.total) * 100);
+      }
+    });
+    xhr.addEventListener("load", () => {
+      let data = null;
+
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        data = null;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data || {});
+      } else {
+        reject(
+          new Error(
+            (data && data.error) || "Could not upload this file."
+          )
+        );
+      }
+    });
+    xhr.addEventListener("error", () => {
+      reject(new Error("Could not reach the server."));
+    });
+    xhr.addEventListener("abort", () => {
+      reject(new Error("Upload cancelled."));
+    });
+    xhr.send(formData);
+  });
+}
+
 async function uploadFile(event) {
   event.preventDefault();
   const form = event.currentTarget;
@@ -138,44 +245,68 @@ async function uploadFile(event) {
     return;
   }
 
+  const file = input.files[0];
   const formData = new FormData(form);
+  const elements = getUploadProgressElements();
 
   if (button) {
+    button.dataset.uploading = "true";
     button.disabled = true;
   }
   setUploadStatus("Uploading...");
+  showUploadProgress(file);
+  const startedAt = performance.now();
 
   try {
-    const response = await fetch("/api/files", {
-      method: "POST",
-      body: formData,
-    });
+    const result = await sendUpload(formData, setUploadProgress);
+    const elapsedMs = performance.now() - startedAt;
+    const elapsedSeconds = elapsedMs / 1000;
+    const speed =
+      elapsedSeconds > 0 ? `${IDB.formatBytes(file.size / elapsedSeconds)}/s` : "";
+    const detailParts = [`Uploaded in ${formatDuration(elapsedMs)}`];
 
-    if (!response.ok) {
-      throw new Error(await IDB.readError(response, "Could not upload this file."));
+    if (speed) {
+      detailParts.push(speed);
     }
 
-    const result = await response.json();
+    setUploadProgress(100);
+    if (elements.card) {
+      elements.card.classList.add("is-done");
+      elements.detail.textContent = detailParts.join(" · ");
+    }
 
     form.reset();
     setUploadStatus(`${result.file.filename} uploaded.`, "ok");
     IDB.refreshAll();
   } catch (error) {
     console.error("Upload failed:", error);
+
+    if (elements.card) {
+      elements.card.classList.add("is-error");
+      elements.detail.textContent = error.message || "Could not reach the server.";
+    }
     setUploadStatus(error.message || "Could not reach the server.", "error");
   } finally {
     if (button) {
-      button.disabled = false;
+      delete button.dataset.uploading;
+      updateSelectedName();
     }
   }
 }
 
-async function deleteFile(id) {
+async function deleteFile(id, filename = "this file") {
   if (!IDB.admin.isUnlocked()) {
     return;
   }
 
-  if (!window.confirm("Delete this file? This cannot be undone.")) {
+  const confirmed = await IDB.confirm({
+    title: "Delete this file?",
+    message: `"${filename}" will be removed for everyone. It cannot be recovered.`,
+    confirmLabel: "Delete file",
+    cancelLabel: "Keep file",
+  });
+
+  if (!confirmed) {
     return;
   }
 
@@ -213,7 +344,19 @@ function updateSelectedName() {
     return;
   }
 
-  selectedName.textContent = fileInput.files?.[0]?.name || "No file selected";
+  const file = fileInput.files?.[0];
+  const button = document.getElementById("file-upload-button");
+
+  selectedName.textContent = file ? `${file.name} (${IDB.formatBytes(file.size)})` : "";
+  selectedName.classList.toggle("is-selected", Boolean(file));
+
+  if (button && !button.dataset.uploading) {
+    button.disabled = !file;
+  }
+
+  if (file && !button?.dataset.uploading) {
+    hideUploadProgress();
+  }
 }
 
 if (fileInput) {
@@ -272,5 +415,5 @@ if (document.getElementById("file-list")) {
 }
 
 IDB.onClick("[data-delete-file-id]", (button) => {
-  deleteFile(button.dataset.deleteFileId);
+  deleteFile(button.dataset.deleteFileId, button.dataset.deleteFileName);
 });

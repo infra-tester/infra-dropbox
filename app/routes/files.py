@@ -4,7 +4,7 @@ import os
 import sqlite3
 import tempfile
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import (
@@ -25,7 +25,7 @@ from app.db import (
     storage_usage,
     upload_directory,
 )
-from app.security import require_admin
+from app.security import request_json_object, require_admin
 
 files_bp = Blueprint("files_api", __name__)
 
@@ -197,10 +197,36 @@ def delete_file(file_id):
 @require_admin
 def clear_files():
     directory = upload_directory()
+    payload = request_json_object()
+    older_than_days = payload.get("older_than_days")
+
+    cutoff = None
+    if older_than_days is not None:
+        if (
+            isinstance(older_than_days, bool)
+            or not isinstance(older_than_days, int)
+            or older_than_days < 1
+            or older_than_days > 36500
+        ):
+            return jsonify({
+                "error": "older_than_days must be a positive whole number of days."
+            }), 400
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(days=older_than_days)
+        ).isoformat()
 
     with db_connection() as conn:
-        rows = conn.execute("SELECT stored_name FROM shared_file").fetchall()
-        conn.execute("DELETE FROM shared_file")
+        if cutoff is None:
+            rows = conn.execute("SELECT stored_name FROM shared_file").fetchall()
+            conn.execute("DELETE FROM shared_file")
+        else:
+            rows = conn.execute(
+                "SELECT stored_name FROM shared_file WHERE created_at < ?",
+                (cutoff,),
+            ).fetchall()
+            conn.execute(
+                "DELETE FROM shared_file WHERE created_at < ?", (cutoff,)
+            )
 
     for (stored_name,) in rows:
         if Path(stored_name).name != stored_name:

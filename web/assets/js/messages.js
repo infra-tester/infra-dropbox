@@ -194,7 +194,15 @@ async function deleteMessage(id) {
     return;
   }
 
-  if (!window.confirm("Delete this message? This cannot be undone.")) {
+  const confirmed = await IDB.confirm({
+    title: "Delete this message?",
+    message:
+      "This message will be removed for everyone. It cannot be recovered.",
+    confirmLabel: "Delete message",
+    cancelLabel: "Keep message",
+  });
+
+  if (!confirmed) {
     return;
   }
 
