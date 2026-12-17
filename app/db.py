@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -34,13 +35,21 @@ def init_db(application):
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             content TEXT NOT NULL,
             created_at TEXT NOT NULL,
-            sender TEXT)"""
+            sender TEXT,
+            struck INTEGER NOT NULL DEFAULT 0,
+            struck_lines TEXT)"""
             )
             message_columns = {
                 row[1] for row in conn.execute("PRAGMA table_info(message)")
             }
             if "sender" not in message_columns:
                 conn.execute("ALTER TABLE message ADD COLUMN sender TEXT")
+            if "struck" not in message_columns:
+                conn.execute(
+                    "ALTER TABLE message ADD COLUMN struck INTEGER NOT NULL DEFAULT 0"
+                )
+            if "struck_lines" not in message_columns:
+                conn.execute("ALTER TABLE message ADD COLUMN struck_lines TEXT")
             conn.execute("""
             CREATE TABLE IF NOT EXISTS shared_file(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,7 +75,7 @@ def insert_message(content: str, sender: str | None = None) -> None:
 
 
 def fetch_message(limit=None, search=None):
-    query = "SELECT id, content, created_at, sender FROM message"
+    query = "SELECT id, content, created_at, sender, struck, struck_lines FROM message"
     params = []
 
     if search:
@@ -92,6 +101,15 @@ def fetch_message(limit=None, search=None):
         message = {"id": row[0], "content": row[1], "created_at": row[2]}
         if row[3] is not None:
             message["sender"] = row[3]
+        if row[4]:
+            message["struck"] = True
+        if row[5]:
+            try:
+                struck_lines = json.loads(row[5])
+            except (TypeError, ValueError):
+                struck_lines = []
+            if isinstance(struck_lines, list) and struck_lines:
+                message["struck_lines"] = struck_lines
         messages.append(message)
     return messages
 

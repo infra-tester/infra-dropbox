@@ -15,6 +15,7 @@ from flask import (
     request,
     send_from_directory,
 )
+from werkzeug.http import parse_options_header
 from werkzeug.utils import secure_filename
 
 from app.config import format_size
@@ -28,6 +29,122 @@ from app.db import (
 from app.security import request_json_object, require_admin
 
 files_bp = Blueprint("files_api", __name__)
+
+_READ_CHUNK = 1024 * 1024
+_MAX_HEADER_LINE = 16 * 1024
+
+
+class _BadUpload(Exception):
+    """The multipart request body is not valid."""
+
+
+class _MultipartReader:
+    """Read a multipart/form-data body from the raw request stream."""
+
+    def __init__(self, stream, boundary):
+        self.stream = stream
+        self.marker = b"\r\n--" + boundary
+        self.buffer = b""
+        self.eof = False
+        self.final = False
+
+    def _fill(self):
+        if self.eof:
+            return False
+        chunk = self.stream.read(_READ_CHUNK)
+        if not chunk:
+            self.eof = True
+            return False
+        self.buffer += chunk
+        return True
+
+    def readline(self):
+        while True:
+            index = self.buffer.find(b"\r\n")
+            if index != -1:
+                if index > _MAX_HEADER_LINE:
+                    raise _BadUpload()
+                line = self.buffer[:index]
+                self.buffer = self.buffer[index + 2:]
+                return line
+            if len(self.buffer) > _MAX_HEADER_LINE:
+                raise _BadUpload()
+            if not self._fill():
+                raise _BadUpload()
+
+    def exists(self, boundary):
+        # Some clients put a blank line before the first boundary.
+        line = self.readline()
+        if not line:
+            line = self.readline()
+        return line == b"--" + boundary
+
+    def read_headers(self):
+        headers = {}
+        while True:
+            line = self.readline()
+            if not line:
+                return headers
+            name, separator, value = line.partition(b":")
+            if not separator:
+                raise _BadUpload()
+            headers[name.strip().lower().decode("latin1")] = (
+                value.strip().decode("latin1")
+            )
+
+    def _at_empty_part_boundary(self):
+        # An empty part has no CRLF between its headers and the next boundary.
+        delimiter = self.marker[2:]
+        needed = len(delimiter) + 2
+        while len(self.buffer) < needed:
+            if not self._fill():
+                return False
+        suffix = self.buffer[len(delimiter):needed]
+        if self.buffer.startswith(delimiter) and suffix in (b"--", b"\r\n"):
+            self.buffer = self.buffer[needed:]
+            self.final = suffix == b"--"
+            return True
+        return False
+
+    def _consume_boundary_suffix(self):
+        while len(self.buffer) < 2:
+            if not self._fill():
+                raise _BadUpload()
+        if self.buffer.startswith(b"--"):
+            self.buffer = self.buffer[2:]
+            self.final = True
+        elif self.buffer.startswith(b"\r\n"):
+            self.buffer = self.buffer[2:]
+        else:
+            raise _BadUpload()
+
+    def iter_part_data(self):
+        if self._at_empty_part_boundary():
+            return
+        keep = len(self.marker) - 1
+        while True:
+            index = self.buffer.find(self.marker)
+            if index == -1:
+                if len(self.buffer) > keep:
+                    data = self.buffer[:-keep]
+                    self.buffer = self.buffer[-keep:]
+                    yield data
+                if not self._fill():
+                    raise _BadUpload()
+                continue
+
+            if index:
+                yield self.buffer[:index]
+            self.buffer = self.buffer[index + len(self.marker):]
+            self._consume_boundary_suffix()
+            return
+
+
+def _file_field_filename(headers):
+    disposition, options = parse_options_header(headers.get("content-disposition", ""))
+    if disposition != "form-data" or options.get("name") != "file":
+        return None
+    return options.get("filename")
 
 
 @files_bp.route("/api/files")
@@ -51,43 +168,69 @@ def get_files():
 
 @files_bp.route("/api/files", methods=["POST"])
 def upload_file():
-    uploaded = request.files.get("file")
-    if uploaded is None or not uploaded.filename:
+    mimetype, options = parse_options_header(request.content_type or "")
+    boundary = options.get("boundary", "")
+    if mimetype != "multipart/form-data" or not boundary:
         return jsonify({"error": "Choose a file to upload."}), 400
 
-    raw_filename = uploaded.filename.replace("\\", "/").rsplit("/", 1)[-1]
-    extension = Path(raw_filename).suffix.casefold()
-    if extension not in current_app.config["ALLOWED_EXTENSIONS"]:
-        return jsonify({"error": "This file type is not allowed."}), 415
-
-    filename = secure_filename(raw_filename)
-    if not filename:
-        return jsonify({"error": "The filename is not valid."}), 400
-
+    allowed_extensions = current_app.config["ALLOWED_EXTENSIONS"]
     max_file_size = current_app.config["MAX_FILE_SIZE"]
     max_storage_size = current_app.config["MAX_STORAGE_SIZE"]
 
     directory = upload_directory()
     directory.mkdir(parents=True, exist_ok=True)
+    boundary_bytes = boundary.encode("latin1")
+    reader = _MultipartReader(request.stream, boundary_bytes)
     temp_path = None
     stored_path = None
 
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb", dir=directory, prefix=".upload-", delete=False
-        ) as temp_file:
-            temp_path = Path(temp_file.name)
-            size = 0
-            while chunk := uploaded.stream.read(1024 * 1024):
-                size += len(chunk)
-                if size > max_file_size:
-                    return jsonify({
-                        "error": (
-                            "The file exceeds the "
-                            f"{format_size(max_file_size)} per-file limit."
-                        )
-                    }), 413
-                temp_file.write(chunk)
+        if not reader.exists(boundary_bytes):
+            raise _BadUpload()
+
+        filename = None
+        extension = None
+        size = 0
+
+        while True:
+            headers = reader.read_headers()
+            part_filename = _file_field_filename(headers)
+            chunks = reader.iter_part_data()
+
+            if part_filename is None or not part_filename:
+                for _ in chunks:
+                    pass
+            else:
+                raw_filename = part_filename.replace("\\", "/").rsplit("/", 1)[-1]
+                extension = Path(raw_filename).suffix.casefold()
+                if extension not in allowed_extensions:
+                    return jsonify({"error": "This file type is not allowed."}), 415
+
+                filename = secure_filename(raw_filename)
+                if not filename:
+                    return jsonify({"error": "The filename is not valid."}), 400
+
+                with tempfile.NamedTemporaryFile(
+                    mode="wb", dir=directory, prefix=".upload-", delete=False
+                ) as temp_file:
+                    temp_path = Path(temp_file.name)
+                    for chunk in chunks:
+                        size += len(chunk)
+                        if size > max_file_size:
+                            return jsonify({
+                                "error": (
+                                    "The file exceeds the "
+                                    f"{format_size(max_file_size)} per-file limit."
+                                )
+                            }), 413
+                        temp_file.write(chunk)
+                break
+
+            if reader.final:
+                break
+
+        if filename is None:
+            return jsonify({"error": "Choose a file to upload."}), 400
 
         stored_name = f"{uuid.uuid4().hex}{extension}"
         stored_path = directory / stored_name
@@ -119,6 +262,8 @@ def upload_file():
                 "created_at": created_at,
             }
         }), 201
+    except _BadUpload:
+        return jsonify({"error": "The upload is not valid. Please try again."}), 400
     except (OSError, sqlite3.Error):
         logging.exception("File upload failed")
         if stored_path is not None:

@@ -1,4 +1,8 @@
 let lastRenderedMessagesKey = null;
+let allMessages = [];
+let senderOnly = false;
+let todayOnly = false;
+let strikeMode = false;
 
 const messageInput = document.getElementById("message-input");
 const characterCount = document.getElementById("character-count");
@@ -65,6 +69,22 @@ function showListMessage(container, text, isError = false) {
   container.replaceChildren(IDB.emptyState(text, isError));
 }
 
+function isMessageToday(createdAt) {
+  const date = new Date(createdAt);
+
+  if (Number.isNaN(date.getTime())) {
+    return false;
+  }
+
+  const now = new Date();
+
+  return (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  );
+}
+
 function renderMessages(messages) {
   const container = document.getElementById("message-list");
   const count = document.getElementById("message-count");
@@ -73,8 +93,37 @@ function renderMessages(messages) {
     return;
   }
 
+  allMessages = messages;
+
+  const adminUnlocked = IDB.admin.isUnlocked();
+  const strikeButton = document.getElementById("message-strike-mode");
+
+  if (strikeButton) {
+    strikeButton.hidden = !adminUnlocked;
+    if (!adminUnlocked && strikeMode) {
+      strikeMode = false;
+      strikeButton.setAttribute("aria-pressed", "false");
+      strikeButton.classList.remove("is-active");
+    }
+  }
+
+  container.classList.toggle("is-strike-mode", strikeMode);
+
+  const visibleMessages = messages.filter((message) => {
+    if (senderOnly && !message.sender) {
+      return false;
+    }
+    if (todayOnly && !isMessageToday(message.created_at)) {
+      return false;
+    }
+    return true;
+  });
+
+  const filtered = senderOnly || todayOnly;
   const noun = messages.length === 1 ? "message" : "messages";
-  const label = `${messages.length} ${noun}`;
+  const label = filtered
+    ? `${visibleMessages.length} of ${messages.length} ${noun}`
+    : `${messages.length} ${noun}`;
 
   if (count.textContent !== label) {
     count.textContent = label;
@@ -82,6 +131,9 @@ function renderMessages(messages) {
 
   const renderKey = JSON.stringify([
     IDB.admin.isUnlocked(),
+    senderOnly,
+    todayOnly,
+    strikeMode,
     messages,
   ]);
 
@@ -91,34 +143,46 @@ function renderMessages(messages) {
 
   container.replaceChildren();
 
-  if (messages.length === 0) {
+  if (visibleMessages.length === 0) {
     showListMessage(
       container,
-      "No messages yet."
+      messages.length === 0
+        ? "No messages yet."
+        : "No messages match these filters."
     );
     lastRenderedMessagesKey = renderKey;
     return;
   }
 
-  messages.forEach((message) => {
+  visibleMessages.forEach((message) => {
     const card = document.createElement("article");
 
-    card.className = "message-card";
+    card.className = message.struck ? "message-card is-struck" : "message-card";
 
     card.dataset.copyText = message.content;
+    card.dataset.messageId = message.id;
 
     const content = document.createElement("div");
 
     content.className = "message-content";
 
+    const struckLines = message.struck_lines || [];
+
     message.content.split(/\r\n|\n|\r/).forEach((text, index) => {
       const line = document.createElement("button");
+      const struck = Boolean(message.struck) || struckLines.includes(index);
 
       line.type = "button";
-      line.className = "message-line";
+      line.className = struck ? "message-line is-struck" : "message-line";
       line.textContent = text;
       line.dataset.copyLine = "";
-      line.setAttribute("aria-label", `Copy message line ${index + 1}`);
+      line.dataset.lineIndex = String(index);
+      line.setAttribute(
+        "aria-label",
+        strikeMode
+          ? `${struck ? "Unstrike" : "Strike"} message line ${index + 1}`
+          : `Copy message line ${index + 1}`
+      );
       content.appendChild(line);
     });
 
@@ -230,6 +294,50 @@ async function deleteMessage(id) {
   }
 }
 
+async function updateStrike(messageId, payload) {
+  try {
+    const response = await fetch(`/api/messages/${messageId}/strike`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    if (!response.ok) {
+      if (response.status === 401) {
+        IDB.admin.sync();
+      }
+      setMessageStatus(
+        await IDB.readError(response, "Could not update the message."),
+        "error"
+      );
+      return;
+    }
+
+    const state = await response.json();
+    const message = allMessages.find(
+      (item) => String(item.id) === String(messageId)
+    );
+
+    if (message) {
+      if (state.struck) {
+        message.struck = true;
+      } else {
+        delete message.struck;
+      }
+      if (state.struck_lines && state.struck_lines.length > 0) {
+        message.struck_lines = state.struck_lines;
+      } else {
+        delete message.struck_lines;
+      }
+    }
+
+    renderMessages(allMessages);
+  } catch (error) {
+    console.error("Strike failed:", error);
+    setMessageStatus("Could not reach the server.", "error");
+  }
+}
+
 if (messageInput && characterCount) {
   const updateCharacterCount = () => {
     characterCount.textContent = messageInput.maxLength - messageInput.value.length;
@@ -283,6 +391,37 @@ if (messageForm && messageInput) {
   });
 }
 
+function bindFilterToggle(buttonId, onChange) {
+  const button = document.getElementById(buttonId);
+
+  if (!button) {
+    return;
+  }
+
+  button.addEventListener("click", () => {
+    const active = onChange();
+
+    button.setAttribute("aria-pressed", String(active));
+    button.classList.toggle("is-active", active);
+    renderMessages(allMessages);
+  });
+}
+
+bindFilterToggle("message-chotu-filter", () => {
+  senderOnly = !senderOnly;
+  return senderOnly;
+});
+
+bindFilterToggle("message-today-filter", () => {
+  todayOnly = !todayOnly;
+  return todayOnly;
+});
+
+bindFilterToggle("message-strike-mode", () => {
+  strikeMode = IDB.admin.isUnlocked() ? !strikeMode : false;
+  return strikeMode;
+});
+
 if (document.getElementById("message-list")) {
   loadMessages();
   IDB.onRefresh(loadMessages);
@@ -307,7 +446,14 @@ document.addEventListener("click", (event) => {
     const card = line.closest(".message-card");
 
     if (card) {
-      handleCopy(card, line.textContent ?? "", line);
+      if (strikeMode && IDB.admin.isUnlocked()) {
+        updateStrike(card.dataset.messageId, {
+          action: "line",
+          line: Number(line.dataset.lineIndex),
+        });
+      } else {
+        handleCopy(card, line.textContent ?? "", line);
+      }
     }
     return;
   }
@@ -315,6 +461,10 @@ document.addEventListener("click", (event) => {
   const card = event.target.closest(".message-card");
 
   if (card) {
-    handleCopy(card, card.dataset.copyText ?? "");
+    if (strikeMode && IDB.admin.isUnlocked()) {
+      updateStrike(card.dataset.messageId, { action: "whole" });
+    } else {
+      handleCopy(card, card.dataset.copyText ?? "");
+    }
   }
 });

@@ -108,5 +108,103 @@ class FileSharingTests(unittest.TestCase):
         self.assertEqual(listed["used_bytes"], 0)
 
 
+def build_multipart(parts, boundary="testboundary"):
+    body = bytearray()
+
+    for name, filename, content in parts:
+        body.extend(b"--" + boundary.encode() + b"\r\n")
+        if filename is None:
+            body.extend(
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+            )
+        else:
+            body.extend(
+                (
+                    f'Content-Disposition: form-data; name="{name}"; '
+                    f'filename="{filename}"\r\n'
+                    "Content-Type: application/octet-stream\r\n\r\n"
+                ).encode()
+            )
+        body.extend(content)
+        body.extend(b"\r\n")
+
+    body.extend(b"--" + boundary.encode() + b"--\r\n")
+    return boundary, bytes(body)
+
+
+class StreamingUploadTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        root = Path(self.temp_dir.name)
+        self.application = create_app(
+            {
+                "TESTING": True,
+                "DATABASE_PATH": root / "messages.db",
+                "UPLOAD_DIR": root / "uploads",
+                "MAX_FILE_SIZE": 3 * 1024 * 1024,
+                "MAX_STORAGE_SIZE": 5 * 1024 * 1024,
+            }
+        )
+        rate_limit.reset()
+        self.client = make_client(self.application)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def post_body(self, boundary, body):
+        return self.client.post(
+            "/api/files",
+            data=body,
+            content_type=f"multipart/form-data; boundary={boundary}",
+        )
+
+    def test_large_upload_spans_chunks_and_keeps_exact_content(self):
+        content = (b"line\r\n--not-the-boundary\r\n" * 50000) + b"tail"
+        self.assertGreater(len(content), 1024 * 1024)
+        boundary, body = build_multipart([("file", "big.txt", content)])
+
+        response = self.post_body(boundary, body)
+
+        self.assertEqual(response.status_code, 201)
+        file_id = self.client.get("/api/files").get_json()["files"][0]["id"]
+        download = self.client.get(f"/api/files/{file_id}/download")
+        self.assertEqual(download.data, content)
+
+    def test_file_field_is_found_after_other_form_fields(self):
+        boundary, body = build_multipart([
+            ("note", None, b"hello"),
+            ("file", "notes.txt", b"content"),
+            ("extra", None, b"after"),
+        ])
+
+        response = self.post_body(boundary, body)
+
+        self.assertEqual(response.status_code, 201)
+        listed = self.client.get("/api/files").get_json()["files"]
+        self.assertEqual(listed[0]["size"], 7)
+        file_id = listed[0]["id"]
+        self.assertEqual(
+            self.client.get(f"/api/files/{file_id}/download").data, b"content"
+        )
+
+    def test_malformed_multipart_is_rejected(self):
+        response = self.client.post(
+            "/api/files",
+            data=b"not a multipart body",
+            content_type="multipart/form-data; boundary=testboundary",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.client.get("/api/files").get_json()["files"], [])
+
+    def test_missing_file_field_is_rejected(self):
+        boundary, body = build_multipart([("note", None, b"hello")])
+
+        response = self.post_body(boundary, body)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.client.get("/api/files").get_json()["files"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,9 @@ SHUTDOWN_TOKEN_HEADER = "HTTP_X_IDB_SHUTDOWN_TOKEN"
 # before Flask can apply the configured per-file limit. Allow the full
 # per-file ceiling plus room for the multipart form overhead.
 MAX_REQUEST_BODY_SIZE = MAX_FILE_SIZE_LIMIT + 1024 * 1024
+# Waitress closes a connection after 120 seconds without traffic. Keep a
+# larger value so a slow or paused large transfer is not cut.
+CHANNEL_TIMEOUT = 900
 
 
 def _acquire_instance_lock(path):
@@ -110,6 +113,7 @@ def run(application):
             host=HOST,
             port=PORT,
             max_request_body_size=MAX_REQUEST_BODY_SIZE,
+            channel_timeout=CHANNEL_TIMEOUT,
         )
         token_path.write_text(token, encoding="utf-8")
         server.run()

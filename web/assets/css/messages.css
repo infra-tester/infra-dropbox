@@ -51,6 +51,25 @@
   white-space: nowrap;
 }
 
+/* Filters */
+.message-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.message-filter-toggle {
+  min-height: 34px;
+}
+
+.message-filter-toggle.is-active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-ghost);
+  color: var(--color-accent-bright);
+}
+
 .messages {
   display: flex;
   flex: 1 1 auto;
@@ -134,6 +153,16 @@
 .message-line:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 1px;
+}
+
+.message-card.is-struck .message-line,
+.message-line.is-struck {
+  color: var(--color-text-muted);
+  text-decoration: line-through;
+}
+
+.messages.is-strike-mode .message-card {
+  cursor: pointer;
 }
 
 .message-copy-feedback {

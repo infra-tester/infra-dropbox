@@ -10,6 +10,7 @@ from werkzeug.wrappers import Response
 
 from app.settings import MAX_FILE_SIZE_LIMIT
 from server import (
+    CHANNEL_TIMEOUT,
     HOST,
     MAX_REQUEST_BODY_SIZE,
     PORT,
@@ -84,6 +85,9 @@ class ShutdownMiddlewareTests(unittest.TestCase):
         self.assertGreaterEqual(
             MAX_REQUEST_BODY_SIZE, MAX_FILE_SIZE_LIMIT + 1024 * 1024
         )
+
+    def test_channel_timeout_allows_slow_transfers(self):
+        self.assertGreaterEqual(CHANNEL_TIMEOUT, 900)
 
     def test_instance_lock_prevents_a_second_server_process(self):
         with tempfile.TemporaryDirectory() as temp_dir:

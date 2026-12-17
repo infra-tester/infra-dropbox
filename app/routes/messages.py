@@ -1,4 +1,6 @@
 import hashlib
+import json
+import re
 
 from flask import Blueprint, current_app, jsonify, request
 
@@ -51,6 +53,81 @@ def receive_sms():
 
     insert_message(message, sender=sender)
     return jsonify({"status": "stored"}), 201
+
+
+def message_line_count(content: str) -> int:
+    return len(re.split(r"\r\n|\n|\r", content))
+
+
+@messages_bp.route("/api/messages/<int:message_id>/strike", methods=["POST"])
+@require_admin
+def strike_message(message_id):
+    data = request_json_object()
+    action = data.get("action")
+
+    with db_connection() as conn:
+        row = conn.execute(
+            "SELECT content, struck, struck_lines FROM message WHERE id = ?",
+            (message_id,),
+        ).fetchone()
+        if row is None:
+            return jsonify({"error": "That message no longer exists."}), 404
+
+        content, struck_raw, struck_lines_raw = row
+        struck = bool(struck_raw)
+        struck_lines = set()
+        if struck_lines_raw:
+            try:
+                parsed = json.loads(struck_lines_raw)
+            except (TypeError, ValueError):
+                parsed = []
+            if isinstance(parsed, list):
+                struck_lines = {
+                    line
+                    for line in parsed
+                    if isinstance(line, int) and not isinstance(line, bool)
+                }
+
+        line_count = message_line_count(content)
+
+        if action == "whole":
+            struck = not struck
+            struck_lines = set()
+        elif action == "line":
+            index = data.get("line")
+            if (
+                not isinstance(index, int)
+                or isinstance(index, bool)
+                or index < 0
+                or index >= line_count
+            ):
+                return jsonify({"error": "Provide a valid line number."}), 400
+
+            if struck:
+                struck = False
+                struck_lines = set(range(line_count)) - {index}
+            elif index in struck_lines:
+                struck_lines.discard(index)
+            else:
+                struck_lines.add(index)
+
+            if len(struck_lines) == line_count:
+                struck = True
+                struck_lines = set()
+        else:
+            return jsonify({"error": "Provide action 'whole' or 'line'."}), 400
+
+        struck_lines_list = sorted(struck_lines)
+        conn.execute(
+            "UPDATE message SET struck = ?, struck_lines = ? WHERE id = ?",
+            (
+                1 if struck else 0,
+                json.dumps(struck_lines_list) if struck_lines_list else None,
+                message_id,
+            ),
+        )
+
+    return jsonify({"struck": struck, "struck_lines": struck_lines_list})
 
 
 @messages_bp.route("/api/messages/<int:message_id>/delete", methods=["POST"])
