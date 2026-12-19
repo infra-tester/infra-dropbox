@@ -67,7 +67,12 @@
         ></progress>
       </div>
 
-      <form class="file-upload-form" id="file-upload-form" novalidate>
+      <form
+        class="file-upload-form"
+        id="file-upload-form"
+        data-allowed-extensions='{{ allowed_extensions | tojson }}'
+        novalidate
+      >
         <label class="upload-zone" id="upload" for="file-input">
           <input
             id="file-input"
@@ -101,10 +106,20 @@
           <p class="upload-progress-detail" id="upload-progress-detail"></p>
         </div>
 
-        <p class="file-rules">
-          Max {{ max_file_limit }} per file. Images, documents, media, text,
-          and archives.
+        <p class="file-limit">
+          Maximum size per file: <strong>{{ max_file_limit }}</strong>
         </p>
+
+        <div class="upload-unsupported" id="upload-unsupported" hidden>
+          <p
+            class="upload-unsupported-text"
+            id="upload-unsupported-text"
+            role="alert"
+          ></p>
+          <button type="button" class="copy-btn" id="request-file-type" hidden>
+            Request this type
+          </button>
+        </div>
 
         <div class="form-footer">
           <p class="file-status" id="file-upload-status" role="status" aria-live="polite"></p>
@@ -143,6 +158,14 @@
         <button
           type="button"
           class="copy-btn message-filter-toggle"
+          id="message-local-filter"
+          aria-pressed="false"
+        >
+          Local
+        </button>
+        <button
+          type="button"
+          class="copy-btn message-filter-toggle"
           id="message-today-filter"
           aria-pressed="false"
         >
@@ -176,6 +199,17 @@
         <span class="message-count" id="file-count" aria-live="polite"
           >0 files</span
         >
+      </div>
+
+      <div class="message-filters file-filters" role="group" aria-label="File filters">
+        <button
+          type="button"
+          class="copy-btn message-filter-toggle"
+          id="file-today-filter"
+          aria-pressed="false"
+        >
+          Today
+        </button>
       </div>
 
       <div id="file-list" class="files">
@@ -282,7 +316,7 @@
             data-admin-tab="storage"
             tabindex="-1"
           >
-            Storage
+            Limits
             <span class="admin-tab-badge" id="admin-tab-storage-unsaved" hidden
               >Unsaved</span
             >
@@ -374,10 +408,6 @@
             aria-label="Storage used"
           ></progress>
 
-          <h2 class="admin-subheading">Largest files</h2>
-          <ul class="admin-file-list" id="admin-largest-files" aria-busy="true">
-            <li class="admin-empty admin-empty-loading">Loading files...</li>
-          </ul>
         </div>
 
         <div
@@ -388,7 +418,7 @@
           data-admin-panel="storage"
           hidden
         >
-          <h2>Storage limits</h2>
+          <h2>Limits</h2>
           <form class="admin-settings-form" id="admin-settings-form">
             <div class="admin-settings-grid">
               <div>
@@ -417,12 +447,27 @@
                   required
                 />
               </div>
+              <div>
+                <label class="field-label" for="setting-max-message"
+                  >Message character limit</label
+                >
+                <input
+                  class="search-input"
+                  type="number"
+                  id="setting-max-message"
+                  min="1"
+                  max="10000"
+                  step="1"
+                  required
+                />
+              </div>
             </div>
 
             <p class="admin-hint admin-settings-hint">
               The server stores byte values. 1 MB is 1,048,576 bytes and 1 GB is
               1,073,741,824 bytes. The total limit cannot be smaller than the
-              per-file limit.
+              per-file limit. The message character limit accepts 1 to 10000
+              characters.
             </p>
 
             <div class="form-footer">
@@ -432,7 +477,7 @@
                 role="status"
               ></p>
               <button type="submit" class="btn" disabled>
-                Save storage limits
+                Save limits
               </button>
             </div>
           </form>
@@ -447,58 +492,52 @@
           hidden
         >
           <h2>Allowed file types</h2>
-          <form class="admin-settings-form" id="admin-filetypes-form">
-            <div class="admin-settings-field">
-              <div class="admin-filetypes-head">
-                <label class="field-label" for="setting-extensions"
-                  >Allowed file extensions</label
-                >
-                <span class="admin-extensions-count" id="admin-extensions-count"
-                  >0 types</span
-                >
-              </div>
-              <textarea
-                class="search-input admin-extensions-input"
-                id="setting-extensions"
-                rows="4"
-                required
-              ></textarea>
-              <p class="admin-hint">
-                Comma-separated, including the dot &mdash; for example: .png,
-                .jpg, .pdf, .zip. Up to 300 types.
-              </p>
-            </div>
+          <div class="admin-filetypes-head">
+            <p class="admin-hint admin-filetypes-hint">
+              Click a type to turn it on or off. Uploads with a type that is
+              off are rejected.
+            </p>
+            <span class="admin-extensions-count" id="admin-extensions-count"
+              >0 of 0 types allowed</span
+            >
+          </div>
+          <div class="admin-type-requests" id="admin-type-requests" hidden>
+            <h3 class="admin-type-requests-title">Requested file types</h3>
+            <p class="admin-hint admin-type-requests-hint">
+              People asked to allow these types. Approve a type to add it to
+              the allowed list.
+            </p>
+            <ul class="admin-type-request-list" id="admin-type-request-list"></ul>
+            <p
+              class="admin-status settings-status"
+              id="admin-type-request-status"
+              role="status"
+            ></p>
+          </div>
 
-            <div class="admin-preset-row">
-              <span class="field-label">Quick add common types</span>
-              <div class="admin-preset-buttons">
-                <button
-                  type="button"
-                  class="copy-btn"
-                  data-extension-preset="image"
-                >
-                  Images
-                </button>
-                <button
-                  type="button"
-                  class="copy-btn"
-                  data-extension-preset="document"
-                >
-                  Documents
-                </button>
-                <button
-                  type="button"
-                  class="copy-btn"
-                  data-extension-preset="media"
-                >
-                  Media
-                </button>
-                <button
-                  type="button"
-                  class="copy-btn"
-                  data-extension-preset="archive"
-                >
-                  Archives
+          <form class="admin-settings-form" id="admin-filetypes-form">
+            <div
+              class="admin-extension-groups"
+              id="admin-extension-groups"
+              data-groups='{{ file_type_groups | tojson }}'
+            ></div>
+
+            <div class="admin-extension-add">
+              <label class="field-label" for="setting-custom-extension"
+                >Add a custom type</label
+              >
+              <div class="admin-extension-add-row">
+                <input
+                  class="search-input"
+                  id="setting-custom-extension"
+                  type="text"
+                  placeholder=".svg"
+                  maxlength="17"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <button type="button" class="copy-btn" id="admin-add-extension">
+                  Add type
                 </button>
               </div>
             </div>

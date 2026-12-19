@@ -83,6 +83,7 @@ class AdminDashboardTests(unittest.TestCase):
         current = self.client.get("/api/admin/settings").get_json()
         self.assertEqual(current["max_file_bytes"], 8)
         self.assertEqual(current["max_storage_bytes"], 10)
+        self.assertEqual(current["max_message_length"], 1000)
         self.assertIn(".txt", current["allowed_extensions"])
 
         response = self.client.post(
@@ -91,6 +92,7 @@ class AdminDashboardTests(unittest.TestCase):
                 "max_file_bytes": 6,
                 "max_storage_bytes": 20,
                 "allowed_extensions": [".TXT", ". .", ".md"],
+                "max_message_length": 500,
             },
         )
         self.assertEqual(response.status_code, 400)
@@ -101,28 +103,48 @@ class AdminDashboardTests(unittest.TestCase):
                 "max_file_bytes": 5,
                 "max_storage_bytes": 9,
                 "allowed_extensions": [".txt", ".md"],
+                "max_message_length": 500,
             },
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["max_file_bytes"], 5)
+        self.assertEqual(response.get_json()["max_message_length"], 500)
 
         saved = self.client.get("/api/admin/settings").get_json()
         self.assertEqual(saved["allowed_extensions"], [".md", ".txt"])
+        self.assertEqual(saved["max_message_length"], 500)
+
+        page = self.client.get("/")
+        self.assertIn(b'maxlength="500"', page.data)
+        self.assertEqual(
+            self.client.post("/send", data={"message": "x" * 500}).status_code,
+            302,
+        )
+        self.assertEqual(
+            self.client.post("/send", data={"message": "x" * 501}).status_code,
+            400,
+        )
 
     def test_settings_reject_invalid_payloads(self):
         self.login()
         invalid_payloads = (
             {},
             {"max_file_bytes": True, "max_storage_bytes": 10,
-             "allowed_extensions": [".txt"]},
+             "allowed_extensions": [".txt"], "max_message_length": 100},
             {"max_file_bytes": 5, "max_storage_bytes": 4,
-             "allowed_extensions": [".txt"]},
+             "allowed_extensions": [".txt"], "max_message_length": 100},
             {"max_file_bytes": 5, "max_storage_bytes": 10,
-             "allowed_extensions": []},
+             "allowed_extensions": [], "max_message_length": 100},
             {"max_file_bytes": 5, "max_storage_bytes": 10,
-             "allowed_extensions": ["png"]},
+             "allowed_extensions": ["png"], "max_message_length": 100},
             {"max_file_bytes": 5, "max_storage_bytes": 10,
-             "allowed_extensions": ["png.exe"]},
+             "allowed_extensions": ["png.exe"], "max_message_length": 100},
+            {"max_file_bytes": 5, "max_storage_bytes": 10,
+             "allowed_extensions": [".txt"], "max_message_length": 0},
+            {"max_file_bytes": 5, "max_storage_bytes": 10,
+             "allowed_extensions": [".txt"], "max_message_length": 10001},
+            {"max_file_bytes": 5, "max_storage_bytes": 10,
+             "allowed_extensions": [".txt"], "max_message_length": True},
         )
         for payload in invalid_payloads:
             with self.subTest(payload=payload):
@@ -139,6 +161,7 @@ class AdminDashboardTests(unittest.TestCase):
                 "max_file_bytes": 4,
                 "max_storage_bytes": 100,
                 "allowed_extensions": [".txt"],
+                "max_message_length": 1000,
             },
         )
 
@@ -184,8 +207,7 @@ class AdminDashboardTests(unittest.TestCase):
 
         self.assertEqual(stats["messages_today"], 1)
         self.assertEqual(stats["files_today"], 2)
-        self.assertEqual(stats["largest_files"][0]["filename"], "big.txt")
-        self.assertEqual(stats["largest_files"][0]["size"], 4)
+        self.assertNotIn("largest_files", stats)
         self.assertEqual(stats["old_files_days"], 30)
         self.assertEqual(stats["old_files_count"], 0)
 
@@ -230,7 +252,7 @@ class AdminDashboardTests(unittest.TestCase):
     def test_home_page_shows_the_configured_file_limit(self):
         page = self.client.get("/")
 
-        self.assertIn(b"Up to 8 B per file", page.data)
+        self.assertIn(b"Max 8 B per file", page.data)
 
 
 if __name__ == "__main__":

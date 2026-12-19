@@ -198,6 +198,23 @@ class TemplateTests(unittest.TestCase):
 
         self.assertIn(b'id="message-send-status"', page.data)
 
+    def test_file_types_panel_renders_group_data(self):
+        page = self.client.get("/")
+
+        self.assertIn(b'id="admin-extension-groups"', page.data)
+        self.assertIn(b"data-groups=", page.data)
+        self.assertNotIn(b'id="setting-extensions"', page.data)
+
+    def test_upload_section_shows_only_the_size_limit(self):
+        page = self.client.get("/")
+
+        self.assertNotIn(b'id="allowed-file-types"', page.data)
+        self.assertNotIn(b"file-rules", page.data)
+        self.assertIn(b'class="file-limit"', page.data)
+        self.assertIn(b"Maximum size per file:", page.data)
+        self.assertIn(b'id="upload-unsupported"', page.data)
+        self.assertIn(b'id="request-file-type"', page.data)
+
 
 if __name__ == "__main__":
     unittest.main()

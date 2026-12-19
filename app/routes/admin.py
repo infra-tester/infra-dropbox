@@ -68,6 +68,71 @@ def admin_settings():
     return jsonify(current_settings())
 
 
+@admin_bp.route("/api/admin/extension-requests")
+@require_admin
+def extension_requests():
+    with db_connection() as conn:
+        rows = conn.execute(
+            "SELECT id, extension, created_at FROM file_type_request "
+            "ORDER BY id ASC"
+        ).fetchall()
+    return jsonify({
+        "requests": [
+            {"id": row[0], "extension": row[1], "created_at": row[2]}
+            for row in rows
+        ]
+    })
+
+
+@admin_bp.route(
+    "/api/admin/extension-requests/<int:request_id>/approve", methods=["POST"]
+)
+@require_admin
+def approve_extension_request(request_id):
+    with db_connection() as conn:
+        row = conn.execute(
+            "SELECT extension FROM file_type_request WHERE id = ?",
+            (request_id,),
+        ).fetchone()
+    if row is None:
+        return jsonify({"error": "That request no longer exists."}), 404
+
+    extension = row[0]
+    settings = current_settings()
+    allowed = set(settings["allowed_extensions"])
+    if extension not in allowed:
+        allowed.add(extension)
+        try:
+            settings = save_settings({
+                "max_file_bytes": settings["max_file_bytes"],
+                "max_storage_bytes": settings["max_storage_bytes"],
+                "allowed_extensions": sorted(allowed),
+                "max_message_length": settings["max_message_length"],
+            })
+        except SettingsError as error:
+            return jsonify({"error": str(error)}), 400
+
+    with db_connection() as conn:
+        conn.execute(
+            "DELETE FROM file_type_request WHERE id = ?", (request_id,)
+        )
+    return jsonify({"extension": extension, "settings": settings})
+
+
+@admin_bp.route(
+    "/api/admin/extension-requests/<int:request_id>/deny", methods=["POST"]
+)
+@require_admin
+def deny_extension_request(request_id):
+    with db_connection() as conn:
+        deleted = conn.execute(
+            "DELETE FROM file_type_request WHERE id = ?", (request_id,)
+        ).rowcount
+    if deleted == 0:
+        return jsonify({"error": "That request no longer exists."}), 404
+    return "", 204
+
+
 OLD_FILES_DAYS = 30
 
 
@@ -90,10 +155,6 @@ def admin_stats():
             "SELECT COUNT(*) FROM shared_file WHERE created_at >= ?",
             (start_of_today.isoformat(),),
         ).fetchone()[0]
-        largest_files = conn.execute(
-            "SELECT id, filename, size FROM shared_file "
-            "ORDER BY size DESC, id DESC LIMIT 5"
-        ).fetchall()
         old_files_count, old_files_bytes = conn.execute(
             "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM shared_file "
             "WHERE created_at < ?",
@@ -108,10 +169,6 @@ def admin_stats():
         "max_file_bytes": current_settings()["max_file_bytes"],
         "messages_today": messages_today,
         "files_today": files_today,
-        "largest_files": [
-            {"id": row[0], "filename": row[1], "size": row[2]}
-            for row in largest_files
-        ],
         "old_files_days": OLD_FILES_DAYS,
         "old_files_count": old_files_count,
         "old_files_bytes": old_files_bytes,

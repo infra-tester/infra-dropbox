@@ -63,6 +63,12 @@ def init_db(application):
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL)"""
             )
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS file_type_request(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            extension TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL)"""
+            )
 
 
 def insert_message(content: str, sender: str | None = None) -> None:

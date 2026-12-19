@@ -8,7 +8,7 @@ from flask import (
     session,
 )
 
-from app.config import format_size
+from app.config import EXTENSION_GROUPS, format_size
 from app.db import insert_message
 from app.network import detect_lan_ips
 from app.security import configured_admin_password
@@ -45,12 +45,19 @@ def _requester_ipv4() -> str:
 def home():
     configured = bool(configured_admin_password())
     signed_in = configured and bool(session.get("admin"))
+    allowed_extensions = current_app.config["ALLOWED_EXTENSIONS"]
+    file_type_groups = [
+        {"id": group_id, "label": label, "extensions": list(extensions)}
+        for group_id, label, extensions in EXTENSION_GROUPS
+    ]
     return render_template(
         "app.html",
         max_file_limit=format_size(current_app.config["MAX_FILE_SIZE"]),
         max_message_length=current_app.config["MAX_MESSAGE_LENGTH"],
         configured=configured,
         signed_in=signed_in,
+        file_type_groups=file_type_groups,
+        allowed_extensions=sorted(allowed_extensions),
     )
 
 

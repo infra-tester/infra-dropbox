@@ -1,6 +1,7 @@
 let lastRenderedMessagesKey = null;
 let allMessages = [];
 let senderOnly = false;
+let localOnly = false;
 let todayOnly = false;
 let strikeMode = false;
 
@@ -113,13 +114,16 @@ function renderMessages(messages) {
     if (senderOnly && !message.sender) {
       return false;
     }
+    if (localOnly && message.sender) {
+      return false;
+    }
     if (todayOnly && !isMessageToday(message.created_at)) {
       return false;
     }
     return true;
   });
 
-  const filtered = senderOnly || todayOnly;
+  const filtered = senderOnly || localOnly || todayOnly;
   const noun = messages.length === 1 ? "message" : "messages";
   const label = filtered
     ? `${visibleMessages.length} of ${messages.length} ${noun}`
@@ -132,6 +136,7 @@ function renderMessages(messages) {
   const renderKey = JSON.stringify([
     IDB.admin.isUnlocked(),
     senderOnly,
+    localOnly,
     todayOnly,
     strikeMode,
     messages,
@@ -344,6 +349,14 @@ if (messageInput && characterCount) {
   };
 
   messageInput.addEventListener("input", updateCharacterCount);
+  document.addEventListener("idb:message-limit", (event) => {
+    const limit = Number(event.detail);
+
+    if (limit > 0) {
+      messageInput.maxLength = limit;
+      updateCharacterCount();
+    }
+  });
   updateCharacterCount();
 }
 
@@ -410,6 +423,11 @@ function bindFilterToggle(buttonId, onChange) {
 bindFilterToggle("message-chotu-filter", () => {
   senderOnly = !senderOnly;
   return senderOnly;
+});
+
+bindFilterToggle("message-local-filter", () => {
+  localOnly = !localOnly;
+  return localOnly;
 });
 
 bindFilterToggle("message-today-filter", () => {

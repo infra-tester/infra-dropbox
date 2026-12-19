@@ -12,15 +12,34 @@ UPLOAD_DIR = DATA_DIR / "uploads"
 MAX_FILE_SIZE = 100 * 1024 * 1024
 MAX_STORAGE_SIZE = 2 * 1024 * 1024 * 1024
 MAX_MESSAGE_LENGTH = 1000
+# Named extension groups shown in the admin "Allowed file types" tab.
+EXTENSION_GROUPS = (
+    ("images", "Images", (
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff",
+        ".heic", ".heif", ".avif",
+    )),
+    ("documents", "Documents", (
+        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+        ".odt", ".ods", ".odp", ".rtf",
+    )),
+    ("audio", "Audio", (
+        ".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac",
+    )),
+    ("video", "Video", (
+        ".mp4", ".mov", ".mkv", ".webm", ".avi", ".3gp",
+    )),
+    ("text", "Text files", (
+        ".txt", ".md", ".csv", ".json", ".xml", ".yaml", ".yml", ".log",
+    )),
+    ("archives", "Archives", (
+        ".zip", ".7z", ".rar", ".tar", ".gz",
+    )),
+)
+
 ALLOWED_EXTENSIONS = {
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff",
-    ".heic", ".heif", ".avif",
-    ".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac",
-    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".3gp",
-    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
-    ".odt", ".ods", ".odp", ".rtf",
-    ".txt", ".md", ".csv", ".json", ".xml", ".yaml", ".yml", ".log",
-    ".zip", ".7z", ".rar", ".tar", ".gz",
+    extension
+    for _, _, extensions in EXTENSION_GROUPS
+    for extension in extensions
 }
 
 

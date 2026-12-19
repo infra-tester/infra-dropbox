@@ -4,16 +4,23 @@ from flask import current_app
 
 from app.db import db_connection
 
-SETTING_KEYS = ("max_file_size", "max_storage_size", "allowed_extensions")
+SETTING_KEYS = (
+    "max_file_size",
+    "max_storage_size",
+    "allowed_extensions",
+    "max_message_length",
+)
 
 _FIELD_BY_KEY = {
     "max_file_size": "max_file_bytes",
     "max_storage_size": "max_storage_bytes",
     "allowed_extensions": "allowed_extensions",
+    "max_message_length": "max_message_length",
 }
 
 MAX_FILE_SIZE_LIMIT = 10 * 1024**3
 MAX_STORAGE_SIZE_LIMIT = 100 * 1024**3
+MAX_MESSAGE_LENGTH_LIMIT = 10000
 
 _EXTENSION_PATTERN = re.compile(r"^\.[a-z0-9]{1,16}$")
 _MAX_EXTENSIONS = 300
@@ -42,6 +49,7 @@ def ensure_settings(application):
             "max_file_size": application.config["MAX_FILE_SIZE"],
             "max_storage_size": application.config["MAX_STORAGE_SIZE"],
             "allowed_extensions": application.config["ALLOWED_EXTENSIONS"],
+            "max_message_length": application.config["MAX_MESSAGE_LENGTH"],
         }
         with db_connection() as conn:
             for key in SETTING_KEYS:
@@ -64,6 +72,7 @@ def sync_config(application):
     application.config["MAX_FILE_SIZE"] = settings["max_file_size"]
     application.config["MAX_STORAGE_SIZE"] = settings["max_storage_size"]
     application.config["ALLOWED_EXTENSIONS"] = settings["allowed_extensions"]
+    application.config["MAX_MESSAGE_LENGTH"] = settings["max_message_length"]
     application.config["MAX_CONTENT_LENGTH"] = settings["max_file_size"] + 1024 * 1024
 
 
@@ -72,19 +81,26 @@ def current_settings() -> dict:
         "max_file_bytes": current_app.config["MAX_FILE_SIZE"],
         "max_storage_bytes": current_app.config["MAX_STORAGE_SIZE"],
         "allowed_extensions": sorted(current_app.config["ALLOWED_EXTENSIONS"]),
+        "max_message_length": current_app.config["MAX_MESSAGE_LENGTH"],
     }
 
 
 def _positive_int(payload: dict, name: str) -> int:
     value = payload.get(name)
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise SettingsError(f"{name} must be a positive whole number of bytes.")
+        raise SettingsError(f"{name} must be a positive whole number.")
     return value
 
 
 def validate_settings(payload) -> dict:
     if not isinstance(payload, dict):
         raise SettingsError("Settings must be sent as a JSON object.")
+
+    max_message_length = _positive_int(payload, "max_message_length")
+    if max_message_length > MAX_MESSAGE_LENGTH_LIMIT:
+        raise SettingsError(
+            "max_message_length is above the supported 10000 character ceiling."
+        )
 
     max_file_bytes = _positive_int(payload, "max_file_bytes")
     max_storage_bytes = _positive_int(payload, "max_storage_bytes")
@@ -120,6 +136,7 @@ def validate_settings(payload) -> dict:
         "max_file_bytes": max_file_bytes,
         "max_storage_bytes": max_storage_bytes,
         "allowed_extensions": cleaned,
+        "max_message_length": max_message_length,
     }
 
 

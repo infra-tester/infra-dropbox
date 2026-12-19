@@ -107,6 +107,77 @@ class FileSharingTests(unittest.TestCase):
         self.assertEqual(listed["files"], [])
         self.assertEqual(listed["used_bytes"], 0)
 
+    def test_unsupported_type_request_can_be_approved_by_admin(self):
+        listed = self.client.get("/api/files").get_json()
+        self.assertIn(".txt", listed["allowed_extensions"])
+        self.assertNotIn(".exe", listed["allowed_extensions"])
+
+        response = self.client.post(
+            "/api/files/type-requests", json={"extension": ".EXE"}
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.get_json()["extension"], ".exe")
+
+        duplicate = self.client.post(
+            "/api/files/type-requests", json={"extension": ".exe"}
+        )
+        self.assertEqual(duplicate.status_code, 200)
+        self.assertTrue(duplicate.get_json()["already_requested"])
+
+        self.assertEqual(
+            self.client.get("/api/admin/extension-requests").status_code, 401
+        )
+        login = self.client.post(
+            "/api/admin/login", json={"password": "test-admin"}
+        )
+        self.assertEqual(login.status_code, 204)
+        requests = self.client.get(
+            "/api/admin/extension-requests"
+        ).get_json()["requests"]
+        self.assertEqual([item["extension"] for item in requests], [".exe"])
+
+        approved = self.client.post(
+            f"/api/admin/extension-requests/{requests[0]['id']}/approve"
+        )
+        self.assertEqual(approved.status_code, 200)
+        self.assertIn(
+            ".exe", approved.get_json()["settings"]["allowed_extensions"]
+        )
+        self.assertEqual(
+            self.client.get("/api/admin/extension-requests").get_json()["requests"],
+            [],
+        )
+        self.assertIn(
+            ".exe", self.client.get("/api/files").get_json()["allowed_extensions"]
+        )
+        self.assertEqual(self.upload(b"x", "program.exe").status_code, 201)
+
+    def test_admin_can_deny_a_type_request(self):
+        self.client.post("/api/files/type-requests", json={"extension": ".bin"})
+        self.client.post("/api/admin/login", json={"password": "test-admin"})
+        requests = self.client.get(
+            "/api/admin/extension-requests"
+        ).get_json()["requests"]
+        denied = self.client.post(
+            f"/api/admin/extension-requests/{requests[0]['id']}/deny"
+        )
+        self.assertEqual(denied.status_code, 204)
+        self.assertEqual(
+            self.client.get("/api/admin/extension-requests").get_json()["requests"],
+            [],
+        )
+        self.assertNotIn(
+            ".bin", self.client.get("/api/files").get_json()["allowed_extensions"]
+        )
+
+    def test_type_request_rejects_bad_extension(self):
+        for value in ("", "..", ".toolongextensionname123", "a b"):
+            with self.subTest(value=value):
+                response = self.client.post(
+                    "/api/files/type-requests", json={"extension": value}
+                )
+                self.assertEqual(response.status_code, 400)
+
 
 def build_multipart(parts, boundary="testboundary"):
     body = bytearray()

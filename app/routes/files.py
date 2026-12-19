@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import os
+import re
 import sqlite3
 import tempfile
 import uuid
@@ -32,6 +33,7 @@ files_bp = Blueprint("files_api", __name__)
 
 _READ_CHUNK = 1024 * 1024
 _MAX_HEADER_LINE = 16 * 1024
+_EXTENSION_PATTERN = re.compile(r"^\.[a-z0-9]{1,16}$")
 
 
 class _BadUpload(Exception):
@@ -160,10 +162,50 @@ def get_files():
         "used_bytes": used_bytes,
         "max_bytes": current_app.config["MAX_STORAGE_SIZE"],
         "max_file_bytes": current_app.config["MAX_FILE_SIZE"],
+        "allowed_extensions": sorted(
+            current_app.config["ALLOWED_EXTENSIONS"]
+        ),
     })
     response.set_etag(hashlib.sha256(response.get_data()).hexdigest())
     response.headers["Cache-Control"] = "no-cache"
     return response.make_conditional(request)
+
+
+@files_bp.route("/api/files/type-requests", methods=["POST"])
+def request_file_type():
+    payload = request_json_object()
+    raw = payload.get("extension")
+    if not isinstance(raw, str):
+        return jsonify({"error": "Send a file extension to request."}), 400
+
+    extension = raw.strip().casefold()
+    if not extension.startswith("."):
+        extension = f".{extension}"
+    if not _EXTENSION_PATTERN.match(extension):
+        return jsonify({
+            "error": "Use a dot and up to 16 letters or numbers, like .svg."
+        }), 400
+
+    if extension in current_app.config["ALLOWED_EXTENSIONS"]:
+        return jsonify({"extension": extension, "already_allowed": True}), 200
+
+    created_at = datetime.now(timezone.utc).isoformat()
+    with db_connection() as conn:
+        existing = conn.execute(
+            "SELECT id FROM file_type_request WHERE extension = ?",
+            (extension,),
+        ).fetchone()
+        if existing is None:
+            conn.execute(
+                "INSERT INTO file_type_request (extension, created_at) "
+                "VALUES (?, ?)",
+                (extension, created_at),
+            )
+
+    return jsonify({
+        "extension": extension,
+        "already_requested": existing is not None,
+    }), 200 if existing is not None else 201
 
 
 @files_bp.route("/api/files", methods=["POST"])

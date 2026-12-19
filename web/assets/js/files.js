@@ -1,4 +1,22 @@
 let lastRenderedFilesKey = null;
+let filesTodayOnly = false;
+let allowedExtensions = new Set();
+
+function isFileToday(createdAt) {
+  const date = new Date(createdAt);
+
+  if (Number.isNaN(date.getTime())) {
+    return false;
+  }
+
+  const now = new Date();
+
+  return (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  );
+}
 
 function setStatus(id, text, tone = "") {
   IDB.setStatus(document.getElementById(id), text, tone);
@@ -21,9 +39,14 @@ function renderFiles(data) {
     return;
   }
 
-  count.textContent = `${data.files.length} ${
-    data.files.length === 1 ? "file" : "files"
-  }`;
+  const visibleFiles = filesTodayOnly
+    ? data.files.filter((file) => isFileToday(file.created_at))
+    : data.files;
+  const noun = data.files.length === 1 ? "file" : "files";
+
+  count.textContent = filesTodayOnly
+    ? `${visibleFiles.length} of ${data.files.length} ${noun}`
+    : `${data.files.length} ${noun}`;
   storage.textContent = `${IDB.formatBytes(data.used_bytes)} / ${IDB.formatBytes(
     data.max_bytes
   )} used`;
@@ -35,7 +58,20 @@ function renderFiles(data) {
     progress.value = Math.min(data.used_bytes, data.max_bytes);
   }
 
-  const renderKey = JSON.stringify([IDB.admin.isUnlocked(), data.files]);
+  if (Array.isArray(data.allowed_extensions)) {
+    allowedExtensions = new Set(
+      data.allowed_extensions
+        .map((extension) => String(extension).toLowerCase())
+        .filter(Boolean)
+    );
+    updateSelectedName();
+  }
+
+  const renderKey = JSON.stringify([
+    IDB.admin.isUnlocked(),
+    filesTodayOnly,
+    data.files,
+  ]);
 
   if (renderKey === lastRenderedFilesKey) {
     return;
@@ -43,13 +79,19 @@ function renderFiles(data) {
 
   container.replaceChildren();
 
-  if (data.files.length === 0) {
-    container.appendChild(IDB.emptyState("No files shared yet."));
+  if (visibleFiles.length === 0) {
+    container.appendChild(
+      IDB.emptyState(
+        data.files.length === 0
+          ? "No files shared yet."
+          : "No files match this filter."
+      )
+    );
     lastRenderedFilesKey = renderKey;
     return;
   }
 
-  data.files.forEach((file) => {
+  visibleFiles.forEach((file) => {
     const card = document.createElement("article");
     const details = document.createElement("div");
     const link = document.createElement("a");
@@ -246,6 +288,12 @@ async function uploadFile(event) {
   }
 
   const file = input.files[0];
+
+  if (!isAllowedFile(file)) {
+    updateSelectedName();
+    return;
+  }
+
   const formData = new FormData(form);
   const elements = getUploadProgressElements();
 
@@ -338,6 +386,79 @@ const fileUploadForm = document.getElementById("file-upload-form");
 const fileInput = document.getElementById("file-input");
 const uploadZone = document.getElementById("upload");
 const selectedName = document.getElementById("upload-selected-name");
+const unsupportedBox = document.getElementById("upload-unsupported");
+const unsupportedText = document.getElementById("upload-unsupported-text");
+const requestTypeButton = document.getElementById("request-file-type");
+
+if (fileUploadForm) {
+  try {
+    const initial = JSON.parse(fileUploadForm.dataset.allowedExtensions || "[]");
+
+    if (Array.isArray(initial)) {
+      allowedExtensions = new Set(
+        initial.map((extension) => String(extension).toLowerCase()).filter(Boolean)
+      );
+    }
+  } catch (error) {
+    console.error("Could not read allowed file types:", error);
+  }
+}
+
+function getFileExtension(filename) {
+  const name = String(filename || "");
+  const index = name.lastIndexOf(".");
+
+  if (index <= 0 || index === name.length - 1) {
+    return "";
+  }
+
+  return name.slice(index).toLowerCase();
+}
+
+function isAllowedFile(file) {
+  return Boolean(file) && allowedExtensions.has(getFileExtension(file.name));
+}
+
+function showUnsupported(file, extension) {
+  if (!unsupportedBox || !unsupportedText) {
+    return;
+  }
+
+  unsupportedBox.hidden = false;
+
+  if (!extension) {
+    unsupportedText.textContent =
+      `${file.name} has no file extension, so it is not supported.`;
+    if (requestTypeButton) {
+      requestTypeButton.hidden = true;
+    }
+    return;
+  }
+
+  unsupportedText.textContent =
+    `${file.name} is not supported (${extension}). ` +
+    "You can request this type from the admin.";
+
+  if (requestTypeButton) {
+    requestTypeButton.hidden = false;
+
+    if (requestTypeButton.dataset.requestedExtension !== extension) {
+      delete requestTypeButton.dataset.requestedExtension;
+      requestTypeButton.disabled = false;
+      requestTypeButton.textContent = "Request this type";
+    }
+  }
+}
+
+function hideUnsupported() {
+  if (unsupportedBox) {
+    unsupportedBox.hidden = true;
+  }
+
+  if (unsupportedText) {
+    unsupportedText.textContent = "";
+  }
+}
 
 function updateSelectedName() {
   if (!selectedName || !fileInput) {
@@ -346,12 +467,19 @@ function updateSelectedName() {
 
   const file = fileInput.files?.[0];
   const button = document.getElementById("file-upload-button");
+  const allowed = isAllowedFile(file);
 
   selectedName.textContent = file ? `${file.name} (${IDB.formatBytes(file.size)})` : "";
   selectedName.classList.toggle("is-selected", Boolean(file));
 
+  if (file && !allowed) {
+    showUnsupported(file, getFileExtension(file.name));
+  } else {
+    hideUnsupported();
+  }
+
   if (button && !button.dataset.uploading) {
-    button.disabled = !file;
+    button.disabled = !file || !allowed;
   }
 
   if (file && !button?.dataset.uploading) {
@@ -359,9 +487,68 @@ function updateSelectedName() {
   }
 }
 
+async function requestFileType() {
+  if (!fileInput || !requestTypeButton) {
+    return;
+  }
+
+  const file = fileInput.files?.[0];
+  const extension = getFileExtension(file?.name);
+
+  if (!extension) {
+    return;
+  }
+
+  requestTypeButton.disabled = true;
+  setUploadStatus("Sending request to the admin...");
+
+  try {
+    const response = await fetch("/api/files/type-requests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ extension }),
+    });
+
+    if (!response.ok) {
+      setUploadStatus(
+        await IDB.readError(response, "Could not send the request."),
+        "error"
+      );
+      requestTypeButton.disabled = false;
+      return;
+    }
+
+    const data = await response.json();
+
+    if (data.already_allowed) {
+      setUploadStatus("This file type is already supported.", "ok");
+      loadFiles();
+      return;
+    }
+
+    requestTypeButton.dataset.requestedExtension = extension;
+    requestTypeButton.disabled = true;
+    requestTypeButton.textContent = "Requested";
+    setUploadStatus(
+      data.already_requested
+        ? "This type was already requested. Please wait for the admin."
+        : "Request sent to the admin.",
+      "ok"
+    );
+  } catch (error) {
+    console.error("Type request failed:", error);
+    setUploadStatus("Could not reach the server.", "error");
+    requestTypeButton.disabled = false;
+  }
+}
+
 if (fileInput) {
   fileInput.addEventListener("change", updateSelectedName);
   updateSelectedName();
+}
+
+if (requestTypeButton) {
+  requestTypeButton.addEventListener("click", requestFileType);
 }
 
 if (fileUploadForm) {
@@ -400,11 +587,27 @@ if (uploadZone && fileInput) {
     try {
       fileInput.files = dropped;
       updateSelectedName();
-      setUploadStatus(`${dropped[0].name} selected. Click Upload.`);
+
+      if (isAllowedFile(dropped[0])) {
+        setUploadStatus(`${dropped[0].name} selected. Click Upload.`);
+      } else {
+        setUploadStatus("");
+      }
     } catch (error) {
       console.error("File selection failed:", error);
       setUploadStatus("Could not use that file. Choose it manually.", "error");
     }
+  });
+}
+
+const fileTodayFilter = document.getElementById("file-today-filter");
+
+if (fileTodayFilter) {
+  fileTodayFilter.addEventListener("click", () => {
+    filesTodayOnly = !filesTodayOnly;
+    fileTodayFilter.setAttribute("aria-pressed", String(filesTodayOnly));
+    fileTodayFilter.classList.toggle("is-active", filesTodayOnly);
+    loadFiles();
   });
 }
 

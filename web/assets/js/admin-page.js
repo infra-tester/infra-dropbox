@@ -1,14 +1,7 @@
 (() => {
-  const SVG_NS = "http://www.w3.org/2000/svg";
-  const FILE_ICON_PATHS = [
-    "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z",
-    "M14 2v6h6",
-  ];
-
   let lastStats = null;
   let oldFilesDays = 30;
-  let storageBaseline = { file: "", storage: "" };
-  let extensionsBaseline = "";
+  let storageBaseline = { file: "", storage: "", message: "" };
   let settingsStatusTimer = null;
 
   function setStatus(id, text, tone = "") {
@@ -28,31 +21,6 @@
         });
       }, 3500);
     }
-  }
-
-  function createIcon(paths, className) {
-    const svg = document.createElementNS(SVG_NS, "svg");
-
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "2");
-    svg.setAttribute("stroke-linecap", "round");
-    svg.setAttribute("stroke-linejoin", "round");
-    svg.setAttribute("aria-hidden", "true");
-
-    if (className) {
-      svg.setAttribute("class", className);
-    }
-
-    paths.forEach((d) => {
-      const path = document.createElementNS(SVG_NS, "path");
-
-      path.setAttribute("d", d);
-      svg.appendChild(path);
-    });
-
-    return svg;
   }
 
   async function reportError(response, fallback) {
@@ -95,6 +63,10 @@
     tabPanels.forEach((panel) => {
       panel.hidden = panel.dataset.adminPanel !== name;
     });
+
+    if (name === "filetypes") {
+      loadTypeRequests();
+    }
   }
 
   tabButtons.forEach((button, index) => {
@@ -202,6 +174,7 @@
         await IDB.admin.sync();
         loadStats();
         loadSettings();
+        loadTypeRequests();
         IDB.refreshAll();
       } catch (error) {
         console.error("Sign-in failed:", error);
@@ -258,62 +231,6 @@
   function setStatsLoading(loading) {
     document.querySelectorAll(".admin-stat").forEach((card) => {
       card.classList.toggle("is-loading", loading);
-    });
-  }
-
-  function extensionLabel(filename) {
-    const match = /\.([^.]+)$/.exec(filename || "");
-
-    return match ? match[1].slice(0, 4).toUpperCase() : "FILE";
-  }
-
-  function emptyListMessage(text, isError = false) {
-    const item = document.createElement("li");
-    const label = document.createElement("span");
-
-    item.className = isError ? "admin-empty is-error" : "admin-empty";
-    item.appendChild(createIcon(FILE_ICON_PATHS, "admin-empty-icon"));
-    label.textContent = text;
-    item.appendChild(label);
-
-    return item;
-  }
-
-  function renderLargestFiles(files) {
-    const list = document.getElementById("admin-largest-files");
-
-    if (!list) {
-      return;
-    }
-
-    list.replaceChildren();
-    list.setAttribute("aria-busy", "false");
-
-    if (!files || files.length === 0) {
-      list.appendChild(emptyListMessage("No files yet. Upload one to see it here."));
-      return;
-    }
-
-    files.forEach((file, index) => {
-      const item = document.createElement("li");
-      const rank = document.createElement("span");
-      const ext = document.createElement("span");
-      const name = document.createElement("span");
-      const size = document.createElement("span");
-
-      item.className = "admin-file-item";
-      rank.className = "admin-file-rank";
-      rank.textContent = String(index + 1);
-      ext.className = "admin-file-ext";
-      ext.textContent = extensionLabel(file.filename);
-      name.className = "admin-file-name";
-      name.textContent = file.filename;
-      name.title = file.filename;
-      size.className = "admin-file-size";
-      size.textContent = IDB.formatBytes(file.size);
-
-      item.append(rank, ext, name, size);
-      list.appendChild(item);
     });
   }
 
@@ -420,7 +337,6 @@
         progress.value = percent;
       }
 
-      renderLargestFiles(data.largest_files);
       updateDangerCounts(data);
       setText(
         "admin-stats-updated",
@@ -441,13 +357,6 @@
       setText("stat-files-today", "");
       setText("stat-storage-percent", "");
       setText("admin-stats-updated", "Could not update");
-
-      const list = document.getElementById("admin-largest-files");
-
-      if (list) {
-        list.replaceChildren(emptyListMessage("Could not load files.", true));
-        list.setAttribute("aria-busy", "false");
-      }
     }
   }
 
@@ -460,38 +369,40 @@
   /* Settings */
   const fileInput = document.getElementById("setting-max-file");
   const storageInput = document.getElementById("setting-max-storage");
-  const extensionsInput = document.getElementById("setting-extensions");
+  const messageInputSetting = document.getElementById("setting-max-message");
   const storageForm = document.getElementById("admin-settings-form");
   const filetypesForm = document.getElementById("admin-filetypes-form");
 
-  function updateExtensionCount() {
-    const countElement = document.getElementById("admin-extensions-count");
+  /* File type state is filled from #admin-extension-groups[data-groups]. */
+  const extensionGroups = document.getElementById("admin-extension-groups");
+  const customExtensionInput = document.getElementById("setting-custom-extension");
+  const addExtensionButton = document.getElementById("admin-add-extension");
+  const EXTENSION_PATTERN = /^\.[a-z0-9]{1,16}$/;
+  const MAX_EXTENSIONS = 300;
+  let fileTypeGroups = [];
+  let knownExtensions = new Set();
+  let enabledExtensions = new Set();
+  let customExtensions = new Set();
+  let extensionsBaseline = "";
 
-    if (!countElement || !extensionsInput) {
-      return;
-    }
-
-    const count = extensionsInput.value
-      .split(",")
-      .map((item) => item.trim())
-      .filter(Boolean).length;
-
-    countElement.textContent = `${count} ${count === 1 ? "type" : "types"}`;
+  function serializeExtensions(extensions) {
+    return Array.from(extensions).sort().join(",");
   }
 
   function isStorageDirty() {
-    if (!fileInput || !storageInput) {
+    if (!fileInput || !storageInput || !messageInputSetting) {
       return false;
     }
 
     return (
       fileInput.value !== storageBaseline.file ||
-      storageInput.value !== storageBaseline.storage
+      storageInput.value !== storageBaseline.storage ||
+      messageInputSetting.value !== storageBaseline.message
     );
   }
 
   function isFiletypesDirty() {
-    return Boolean(extensionsInput && extensionsInput.value !== extensionsBaseline);
+    return serializeExtensions(enabledExtensions) !== extensionsBaseline;
   }
 
   function setFormDirtyState() {
@@ -527,15 +438,12 @@
     storageInput.addEventListener("input", setFormDirtyState);
   }
 
-  if (extensionsInput) {
-    extensionsInput.addEventListener("input", () => {
-      updateExtensionCount();
-      setFormDirtyState();
-    });
+  if (messageInputSetting) {
+    messageInputSetting.addEventListener("input", setFormDirtyState);
   }
 
   async function loadSettings() {
-    if (!isVisible() || !fileInput || !storageInput || !extensionsInput) {
+    if (!isVisible() || !fileInput || !storageInput || !messageInputSetting) {
       return;
     }
 
@@ -550,10 +458,13 @@
 
       fileInput.value = data.max_file_bytes / (1024 * 1024);
       storageInput.value = data.max_storage_bytes / (1024 ** 3);
-      extensionsInput.value = data.allowed_extensions.join(", ");
-      storageBaseline = { file: fileInput.value, storage: storageInput.value };
-      extensionsBaseline = extensionsInput.value;
-      updateExtensionCount();
+      messageInputSetting.value = data.max_message_length;
+      storageBaseline = {
+        file: fileInput.value,
+        storage: storageInput.value,
+        message: messageInputSetting.value,
+      };
+      setAllowedExtensions(data.allowed_extensions || []);
       setFormDirtyState();
     } catch (error) {
       console.error("Settings load failed:", error);
@@ -568,18 +479,27 @@
       const submitButton = form.querySelector("button[type='submit']");
       const maxFileMb = Number(fileInput?.value);
       const maxStorageGb = Number(storageInput?.value);
-      const allowedExtensions = (extensionsInput?.value || "")
-        .split(",")
-        .map((item) => item.trim())
-        .filter(Boolean);
+      const maxMessageLength = Number(messageInputSetting?.value);
 
       if (!(maxFileMb > 0) || !(maxStorageGb > 0)) {
         setSettingsStatus("Enter positive numbers for both limits.", "error");
         return;
       }
 
-      if (allowedExtensions.length === 0) {
-        setSettingsStatus("Add at least one file extension.", "error");
+      if (
+        !Number.isInteger(maxMessageLength) ||
+        maxMessageLength < 1 ||
+        maxMessageLength > 10000
+      ) {
+        setSettingsStatus(
+          "Enter a message character limit from 1 to 10000.",
+          "error"
+        );
+        return;
+      }
+
+      if (enabledExtensions.size === 0) {
+        setSettingsStatus("Turn on at least one file type.", "error");
         return;
       }
 
@@ -595,7 +515,8 @@
           body: JSON.stringify({
             max_file_bytes: Math.round(maxFileMb * 1024 * 1024),
             max_storage_bytes: Math.round(maxStorageGb * 1024 ** 3),
-            allowed_extensions: allowedExtensions,
+            allowed_extensions: Array.from(enabledExtensions).sort(),
+            max_message_length: maxMessageLength,
           }),
         });
 
@@ -608,10 +529,23 @@
           return;
         }
 
-        storageBaseline = { file: fileInput.value, storage: storageInput.value };
-        extensionsBaseline = extensionsInput.value;
-        setFormDirtyState();
+        storageBaseline = {
+          file: fileInput.value,
+          storage: storageInput.value,
+          message: messageInputSetting.value,
+        };
+        customExtensions = new Set(
+          Array.from(customExtensions).filter((extension) =>
+            enabledExtensions.has(extension)
+          )
+        );
+        extensionsBaseline = serializeExtensions(enabledExtensions);
+        renderExtensionGroups();
+                setFormDirtyState();
         setSettingsStatus("Settings saved.", "ok", true);
+        document.dispatchEvent(
+          new CustomEvent("idb:message-limit", { detail: maxMessageLength })
+        );
         loadStats();
       } catch (error) {
         console.error("Settings save failed:", error);
@@ -621,49 +555,359 @@
     });
   });
 
-  /* File type quick-add presets */
-  const EXTENSION_PRESETS = {
-    image: [
-      ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff",
-      ".heic", ".heif", ".avif",
-    ],
-    document: [
-      ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt",
-      ".ods", ".odp", ".rtf", ".txt", ".md", ".csv",
-    ],
-    media: [
-      ".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".mp4", ".mov",
-      ".mkv", ".webm", ".avi", ".3gp",
-    ],
-    archive: [".zip", ".7z", ".rar", ".tar", ".gz"],
-  };
+  /* File type groups */
+  function loadFileTypeGroups() {
+    if (!extensionGroups) {
+      return;
+    }
 
-  document.querySelectorAll("[data-extension-preset]").forEach((button) => {
-    button.addEventListener("click", () => {
-      if (!extensionsInput) {
+    try {
+      const parsed = JSON.parse(extensionGroups.dataset.groups || "[]");
+
+      if (Array.isArray(parsed)) {
+        fileTypeGroups = parsed;
+      }
+    } catch (error) {
+      console.error("Could not read file type groups:", error);
+      fileTypeGroups = [];
+    }
+
+    knownExtensions = new Set(
+      fileTypeGroups.flatMap((group) => group.extensions || [])
+    );
+  }
+
+  function getGroupExtensions(groupId) {
+    if (groupId === "custom") {
+      return Array.from(customExtensions).sort();
+    }
+
+    const group = fileTypeGroups.find((item) => item.id === groupId);
+    return group ? group.extensions : [];
+  }
+
+  function updateExtensionCount() {
+    const countElement = document.getElementById("admin-extensions-count");
+
+    if (!countElement) {
+      return;
+    }
+
+    const total = new Set([...knownExtensions, ...customExtensions]).size;
+    countElement.textContent = `${enabledExtensions.size} of ${total} types allowed`;
+  }
+
+  function createExtensionChip(extension) {
+    const chip = document.createElement("button");
+
+    chip.type = "button";
+    chip.className = "admin-ext-chip";
+    chip.dataset.extension = extension;
+    chip.textContent = extension;
+    return chip;
+  }
+
+  function renderExtensionGroups() {
+    if (!extensionGroups) {
+      return;
+    }
+
+    extensionGroups.replaceChildren();
+
+    const groups = fileTypeGroups.slice();
+    const customList = Array.from(customExtensions).sort();
+
+    if (customList.length > 0) {
+      groups.push({ id: "custom", label: "Custom", extensions: customList });
+    }
+
+    groups.forEach((group) => {
+      const wrapper = document.createElement("div");
+      const head = document.createElement("div");
+      const name = document.createElement("span");
+      const toggle = document.createElement("button");
+      const chips = document.createElement("div");
+
+      wrapper.className = "admin-extension-group";
+      head.className = "admin-extension-group-head";
+      name.className = "admin-extension-group-name";
+      name.textContent = group.label;
+      toggle.type = "button";
+      toggle.className = "admin-extension-group-toggle";
+      toggle.dataset.extensionGroup = group.id;
+      chips.className = "admin-extension-chips";
+
+      (group.extensions || []).forEach((extension) => {
+        chips.appendChild(createExtensionChip(extension));
+      });
+
+      head.append(name, toggle);
+      wrapper.append(head, chips);
+      extensionGroups.appendChild(wrapper);
+    });
+
+    syncExtensionUi();
+  }
+
+  function syncExtensionUi() {
+    if (!extensionGroups) {
+      return;
+    }
+
+    extensionGroups.querySelectorAll("[data-extension]").forEach((chip) => {
+      const enabled = enabledExtensions.has(chip.dataset.extension);
+
+      chip.classList.toggle("is-active", enabled);
+      chip.setAttribute("aria-pressed", enabled ? "true" : "false");
+    });
+
+    extensionGroups
+      .querySelectorAll("[data-extension-group]")
+      .forEach((toggle) => {
+        const extensions = getGroupExtensions(toggle.dataset.extensionGroup);
+        const allOn =
+          extensions.length > 0 &&
+          extensions.every((extension) => enabledExtensions.has(extension));
+        const name = toggle
+          .closest(".admin-extension-group")
+          ?.querySelector(".admin-extension-group-name")?.textContent;
+
+        toggle.textContent = allOn ? "None" : "All";
+        toggle.setAttribute(
+          "aria-label",
+          allOn
+            ? `Turn off all ${name || "group"} types`
+            : `Turn on all ${name || "group"} types`
+        );
+      });
+
+    updateExtensionCount();
+  }
+
+  function setAllowedExtensions(extensions) {
+    enabledExtensions = new Set(
+      extensions
+        .map((item) => String(item).trim().toLowerCase())
+        .filter(Boolean)
+    );
+    customExtensions = new Set(
+      Array.from(enabledExtensions).filter(
+        (extension) => !knownExtensions.has(extension)
+      )
+    );
+    extensionsBaseline = serializeExtensions(enabledExtensions);
+    renderExtensionGroups();
+      }
+
+  function addCustomExtension() {
+    if (!customExtensionInput) {
+      return;
+    }
+
+    const raw = customExtensionInput.value.trim().toLowerCase();
+
+    if (!raw) {
+      setSettingsStatus("Type a file extension, like .svg.", "error");
+      customExtensionInput.focus();
+      return;
+    }
+
+    const extension = raw.startsWith(".") ? raw : `.${raw}`;
+
+    if (!EXTENSION_PATTERN.test(extension)) {
+      setSettingsStatus(
+        "Use a dot and up to 16 letters or numbers, like .svg.",
+        "error"
+      );
+      customExtensionInput.focus();
+      return;
+    }
+
+    if (knownExtensions.has(extension) || customExtensions.has(extension)) {
+      enabledExtensions.add(extension);
+      customExtensionInput.value = "";
+      syncExtensionUi();
+            setFormDirtyState();
+      setSettingsStatus(`${extension} is already in the list.`);
+      return;
+    }
+
+    if (new Set([...knownExtensions, ...customExtensions]).size >= MAX_EXTENSIONS) {
+      setSettingsStatus(`You can allow up to ${MAX_EXTENSIONS} types.`, "error");
+      return;
+    }
+
+    customExtensions.add(extension);
+    enabledExtensions.add(extension);
+    customExtensionInput.value = "";
+    renderExtensionGroups();
+        setFormDirtyState();
+    setSettingsStatus(`${extension} added. Save to apply.`);
+  }
+
+  if (extensionGroups) {
+    extensionGroups.addEventListener("click", (event) => {
+      const chip = event.target.closest("[data-extension]");
+
+      if (chip) {
+        const extension = chip.dataset.extension;
+
+        if (enabledExtensions.has(extension)) {
+          enabledExtensions.delete(extension);
+        } else {
+          enabledExtensions.add(extension);
+        }
+
+        syncExtensionUi();
+                setFormDirtyState();
         return;
       }
 
-      const additions = EXTENSION_PRESETS[button.dataset.extensionPreset] || [];
-      const existing = extensionsInput.value
-        .split(",")
-        .map((item) => item.trim().toLowerCase())
-        .filter(Boolean);
-      const present = new Set(existing);
+      const groupToggle = event.target.closest("[data-extension-group]");
 
-      additions.forEach((extension) => {
-        if (!present.has(extension)) {
-          existing.push(extension);
-          present.add(extension);
+      if (!groupToggle) {
+        return;
+      }
+
+      const extensions = getGroupExtensions(groupToggle.dataset.extensionGroup);
+      const allOn = extensions.every((extension) =>
+        enabledExtensions.has(extension)
+      );
+
+      extensions.forEach((extension) => {
+        if (allOn) {
+          enabledExtensions.delete(extension);
+        } else {
+          enabledExtensions.add(extension);
         }
       });
 
-      extensionsInput.value = existing.join(", ");
-      updateExtensionCount();
-      setFormDirtyState();
-      setSettingsStatus(`${button.textContent.trim()} types added. Save to apply.`);
+      syncExtensionUi();
+            setFormDirtyState();
     });
-  });
+  }
+
+  if (addExtensionButton) {
+    addExtensionButton.addEventListener("click", addCustomExtension);
+  }
+
+  if (customExtensionInput) {
+    customExtensionInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        addCustomExtension();
+      }
+    });
+  }
+
+  /* Requested file types */
+  const typeRequestsBox = document.getElementById("admin-type-requests");
+  const typeRequestList = document.getElementById("admin-type-request-list");
+  const typeRequestStatus = document.getElementById("admin-type-request-status");
+
+  function setTypeRequestStatus(text, tone = "") {
+    IDB.setStatus(typeRequestStatus, text, tone);
+  }
+
+  async function loadTypeRequests() {
+    if (!isVisible() || !typeRequestsBox || !typeRequestList) {
+      return;
+    }
+
+    try {
+      const response = await fetch("/api/admin/extension-requests");
+
+      if (!response.ok) {
+        throw new Error(await reportError(response, "Could not load requests."));
+      }
+
+      const data = await response.json();
+      const requests = Array.isArray(data.requests) ? data.requests : [];
+
+      typeRequestList.replaceChildren();
+
+      requests.forEach((item) => {
+        const row = document.createElement("li");
+        const extension = document.createElement("span");
+        const actions = document.createElement("div");
+        const approve = document.createElement("button");
+        const deny = document.createElement("button");
+
+        row.className = "admin-type-request-item";
+        extension.className = "admin-type-request-extension";
+        extension.textContent = item.extension;
+        actions.className = "admin-type-request-actions";
+        approve.type = "button";
+        approve.className = "copy-btn";
+        approve.dataset.approveRequest = item.id;
+        approve.textContent = "Approve";
+        deny.type = "button";
+        deny.className = "copy-btn";
+        deny.dataset.denyRequest = item.id;
+        deny.textContent = "Deny";
+
+        actions.append(approve, deny);
+        row.append(extension, actions);
+        typeRequestList.appendChild(row);
+      });
+
+      typeRequestsBox.hidden = requests.length === 0;
+    } catch (error) {
+      console.error("Type request load failed:", error);
+      setTypeRequestStatus(error.message, "error");
+    }
+  }
+
+  async function handleTypeRequest(id, action) {
+    if (!id) {
+      return;
+    }
+
+    setTypeRequestStatus(action === "approve" ? "Approving..." : "Denying...");
+
+    try {
+      const response = await fetch(
+        `/api/admin/extension-requests/${id}/${action}`,
+        { method: "POST" }
+      );
+
+      if (!response.ok) {
+        setTypeRequestStatus(
+          await reportError(response, "Could not update the request."),
+          "error"
+        );
+        return;
+      }
+
+      if (action === "approve") {
+        setTypeRequestStatus("Type approved and added to the allowed list.", "ok");
+        await loadSettings();
+        IDB.refreshAll();
+      } else {
+        setTypeRequestStatus("Request denied.", "ok");
+      }
+
+      await loadTypeRequests();
+    } catch (error) {
+      console.error("Type request update failed:", error);
+      setTypeRequestStatus("Could not reach the server.", "error");
+    }
+  }
+
+  if (typeRequestList) {
+    typeRequestList.addEventListener("click", (event) => {
+      const approve = event.target.closest("[data-approve-request]");
+      const deny = event.target.closest("[data-deny-request]");
+
+      if (approve) {
+        handleTypeRequest(approve.dataset.approveRequest, "approve");
+      } else if (deny) {
+        handleTypeRequest(deny.dataset.denyRequest, "deny");
+      }
+    });
+  }
+
+  loadFileTypeGroups();
 
   /* Danger zone */
   async function runBulkAction({ url, title, message, body, successText }) {
@@ -768,5 +1012,7 @@
 
   loadStats();
   loadSettings();
+  loadTypeRequests();
   setInterval(loadStats, 15000);
+  setInterval(loadTypeRequests, 15000);
 })();
